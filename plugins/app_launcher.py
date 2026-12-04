@@ -9,8 +9,9 @@ import shlex
 import shutil
 import subprocess
 import webbrowser
+from collections.abc import Sequence
 from pathlib import Path
-from typing import ClassVar, Sequence
+from typing import ClassVar
 from urllib.parse import urlparse
 
 from plugins.base_plugin import BasePlugin, PluginResult, normalize_text

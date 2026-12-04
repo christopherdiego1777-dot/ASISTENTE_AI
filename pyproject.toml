@@ -1,0 +1,78 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asistente-ai"
+version = "0.1.0"
+description = "Modular desktop AI assistant with plugins, voice interaction and local system automation."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Christopher Diego Flores Huerta" }]
+keywords = ["assistant", "desktop", "plugins", "llm", "voice", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Desktop Environment",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "pydantic>=2.7,<3.0",
+    "pydantic-settings>=2.3,<3.0",
+    "python-dotenv>=1.0.1,<2.0",
+    "requests>=2.32,<3.0",
+    "psutil>=5.9,<7.0",
+    "SpeechRecognition>=3.10,<4.0",
+    "pyttsx3>=2.90,<3.0",
+    "PyAutoGUI>=0.9.54,<1.0",
+    "PyAudio>=0.2.14,<0.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<9.0",
+    "pytest-cov>=5.0,<7.0",
+    "ruff>=0.6,<1.0",
+]
+
+[project.scripts]
+asistente-ai = "main:main"
+
+[project.urls]
+Homepage = "https://github.com/christopherdiego1777-dot/ASISTENTE_AI"
+Repository = "https://github.com/christopherdiego1777-dot/ASISTENTE_AI"
+Issues = "https://github.com/christopherdiego1777-dot/ASISTENTE_AI/issues"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["core*", "plugins*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["core", "plugins", "tests", "main.py"]
+extend-exclude = [".venv", "build", "dist", "logs"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "plugins"]

@@ -10,10 +10,11 @@ import queue
 import signal
 import sys
 import threading
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from core.config import Settings, get_settings
 from core.llm_client import LLMClient, LLMError

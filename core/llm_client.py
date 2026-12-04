@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Literal
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -156,7 +157,7 @@ class LLMClient:
         """Release the underlying HTTP connection pool."""
         self._session.close()
 
-    def __enter__(self) -> "LLMClient":
+    def __enter__(self) -> LLMClient:
         return self
 
     def __exit__(
