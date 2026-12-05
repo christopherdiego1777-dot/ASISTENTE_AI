@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================
-REM  ASISTENTE_AI - Launcher para Windows (VERBOSE)
+REM  ASISTENTE_AI - Launcher para Windows (VERBOSE + NO CIERRE)
 REM  Doble clic = GUI estilo Jarvis
 REM ============================================================
 
@@ -28,7 +28,7 @@ echo  +----------------------------------------------------------+
 echo.
 
 REM ─── 1. Python ─────────────────────────────────────────────
-echo [1/5] Buscando Python...
+echo [1/6] Buscando Python...
 set "PY_CMD="
 python --version >nul 2>&1 && set "PY_CMD=python"
 if not defined PY_CMD py -3 --version >nul 2>&1 && set "PY_CMD=py -3"
@@ -54,7 +54,7 @@ echo [OK] Python encontrado: %PY_CMD%
 echo.
 
 REM ─── 2. Entorno virtual ────────────────────────────────────
-echo [2/5] Preparando entorno virtual (.venv)...
+echo [2/6] Preparando entorno virtual (.venv)...
 if not exist ".venv" (
     echo      Creando .venv...
     %PY_CMD% -m venv .venv
@@ -74,7 +74,7 @@ echo [OK] Entorno virtual listo
 echo.
 
 REM ─── 3. Activar venv ───────────────────────────────────────
-echo [3/5] Activando entorno virtual...
+echo [3/6] Activando entorno virtual...
 if not exist ".venv\Scripts\activate.bat" (
     echo.
     echo  ERROR: No se encuentra .venv\Scripts\activate.bat
@@ -95,7 +95,7 @@ echo [OK] Entorno virtual activado
 echo.
 
 REM ─── 4. Dependencias ───────────────────────────────────────
-echo [4/5] Instalando/actualizando dependencias...
+echo [4/6] Instalando/actualizando dependencias...
 echo      Actualizando pip...
 python -m pip install --upgrade pip --quiet
 echo      Instalando ASISTENTE_AI...
@@ -116,7 +116,7 @@ echo [OK] Dependencias instaladas
 echo.
 
 REM ─── 5. Configuración .env ─────────────────────────────────
-echo [5/5] Verificando configuracion (.env)...
+echo [5/6] Verificando configuracion (.env)...
 if not exist ".env" (
     if exist ".env.example" (
         copy /y .env.example .env >nul
@@ -149,7 +149,20 @@ if not exist ".env" (
 echo [OK] Configuracion lista
 echo.
 
-REM ─── 6. LANZAR GUI (usando python del venv) ────────────────
+REM ─── 6. Verificar main.py ──────────────────────────────────
+echo [6/6] Verificando main.py...
+if not exist "main.py" (
+    echo.
+    echo  ERROR: No se encuentra main.py
+    echo  Asegurate de extraer el ZIP completo (clic derecho > Extraer todo)
+    echo.
+    pause
+    exit /b 1
+)
+echo [OK] main.py encontrado
+echo.
+
+REM ─── 7. LANZAR GUI (usando python del venv) ────────────────
 cls
 echo.
 echo  +----------------------------------------------------------+
@@ -157,7 +170,7 @@ echo  |  Iniciando ASISTENTE_AI...                                |
 echo  +----------------------------------------------------------+
 echo.
 
-%PY_CMD% main.py --mode gui
+python main.py --mode gui
 set "ERR=%ERRORLEVEL%"
 
 if %ERR% neq 0 (
@@ -173,7 +186,7 @@ if %ERR% neq 0 (
     echo.
     echo  Intentando modo texto (CLI)...
     echo.
-    %PY_CMD% main.py --mode cli
+    python main.py --mode cli
 )
 
 echo.
