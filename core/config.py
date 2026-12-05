@@ -41,11 +41,27 @@ class Settings(BaseSettings):
     voice_enabled: bool = False
     voice_language: str = "es-ES"
     voice_rate: int = Field(default=175, ge=80, le=400)
+    voice_engine: str = "auto"
+    voice_name: str = ""
+    voice_volume: float = Field(default=1.0, ge=0.0, le=1.0)
     voice_listen_timeout: float = Field(default=6.0, gt=0)
     voice_phrase_time_limit: float = Field(default=12.0, gt=0)
 
+    # Continuous awareness: first-run scan, session diffs and activity sampling.
+    awareness_enabled: bool = True
+    awareness_track_activity: bool = True
+    awareness_activity_interval: float = Field(default=20.0, gt=0)
+    awareness_recent_days: int = Field(default=7, ge=1, le=365)
+    awareness_max_recent_files: int = Field(default=40, ge=1, le=500)
+
+    # Autonomous tool use and PC control.
+    agent_enabled: bool = True
+    agent_max_steps: int = Field(default=6, ge=1, le=20)
+    computer_control_enabled: bool = True
+
     assistant_name: str = "Asistente"
     plugins_dir: Path = Path("plugins")
+    data_dir: Path = Path("data")
 
     @field_validator("log_level")
     @classmethod
@@ -62,6 +78,14 @@ class Settings(BaseSettings):
         if not cleaned:
             raise ValueError("value cannot be empty")
         return cleaned
+
+    @field_validator("voice_engine")
+    @classmethod
+    def _normalize_voice_engine(cls, value: str) -> str:
+        normalized = value.strip().lower() or "auto"
+        if normalized not in {"auto", "edge", "pyttsx3"}:
+            raise ValueError("voice_engine must be one of: auto, edge, pyttsx3")
+        return normalized
 
     @field_validator("llm_base_url")
     @classmethod
@@ -91,6 +115,11 @@ class Settings(BaseSettings):
     def log_path(self) -> Path:
         """Absolute path to the directory used for rotating log files."""
         return self.log_dir if self.log_dir.is_absolute() else PROJECT_ROOT / self.log_dir
+
+    @property
+    def data_path(self) -> Path:
+        """Absolute path to the directory used for persistent assistant data."""
+        return self.data_dir if self.data_dir.is_absolute() else PROJECT_ROOT / self.data_dir
 
 
 @lru_cache(maxsize=1)

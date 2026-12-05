@@ -27,3 +27,7 @@ PyAudio>=0.2.14,<0.3
 
 # Anti-aliased orb rendering for the desktop HUD
 Pillow>=10.0,<14.0
+
+# Natural neural voices + playback
+edge-tts>=6.1,<8.0
+pygame>=2.5,<3.0

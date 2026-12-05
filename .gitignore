@@ -49,6 +49,7 @@ desktop.ini
 *.sqlite3
 *.db
 .cache/
+data/
 
 # Node.js
 node_modules/

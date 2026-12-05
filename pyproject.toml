@@ -44,6 +44,9 @@ dependencies = [
     "PyAudio>=0.2.14,<0.3",
     # Anti-aliased orb rendering for the desktop HUD (graceful fallback if absent).
     "Pillow>=10.0,<14.0",
+    # Natural neural voices (Microsoft) + audio playback, with local fallback.
+    "edge-tts>=6.1,<8.0",
+    "pygame>=2.5,<3.0",
     # Imported directly by the workflow engine, so they must be declared even
     # when another package happens to pull them in transitively.
     "aiohttp>=3.9,<4.0",

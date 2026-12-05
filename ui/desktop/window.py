@@ -112,6 +112,7 @@ class AssistantWindow:
         self._fade_start = 0.0
 
         self._busy = False
+        self._warmed = False
         self._drag: tuple[int, int, int, int] | None = None
         self._speak = bool(getattr(settings, "voice_enabled", False)) and bool(
             getattr(voice, "can_speak", False)
@@ -171,7 +172,27 @@ class AssistantWindow:
         root.protocol("WM_DELETE_WINDOW", self._close)
         root.after(120, root.focus_force)
         root.after(160, self._tick)
+        root.after(350, self._greet)
         root.mainloop()
+
+    def _greet(self) -> None:
+        """Ask the assistant for the startup briefing without blocking the UI."""
+        if self._busy:
+            return
+        self._busy = True
+        self._set_state(OrbState.THINKING, "ANALIZANDO TU PC" if not self._warmed else "SALUDANDO")
+        threading.Thread(target=self._greet_worker, daemon=True).start()
+
+    def _greet_worker(self) -> None:
+        warm_up = getattr(self._assistant, "warm_up", None)
+        try:
+            text = warm_up() if callable(warm_up) else ""
+        except Exception:
+            logger.exception("The startup briefing failed")
+            text = ""
+        if text:
+            self._results.put(text)
+        self._warmed = True
 
     def _load_pil_font(self) -> None:
         if not _HAS_PIL:

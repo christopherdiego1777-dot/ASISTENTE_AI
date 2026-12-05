@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import json
 import logging
+import re
 import signal
 import sys
 import threading
@@ -17,10 +18,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from core.config import Settings, get_settings
+from core.agent import ToolAgent
+from core.awareness import ActivityTracker, AwarenessStore, build_briefing, collect_snapshot
+from core.config import PROJECT_ROOT, Settings, get_settings
 from core.llm_client import LLMClient, LLMError
 from core.memory import ContextManager, ConversationStore
 from core.plugin_manager import PluginManager
+from core.tools import ComputerController
+from core.tools.defaults import build_default_registry
 from core.voice_engine import VoiceEngine
 from plugins.base_plugin import normalize_text
 from ui.desktop.window import AssistantWindow
@@ -46,7 +51,19 @@ class JsonFormatter(logging.Formatter):
 
 
 class Assistant:
-    """Coordinate plugin routing, memory, and remote LLM fallback for one session."""
+    """Coordinate plugins, awareness, autonomous tools and the LLM for one session."""
+
+    _AGENT_INTENT = re.compile(
+        r"(?<!\w)(?:"
+        r"mueve(?:me)?|arrastra|haz (?:doble )?clic|click|escribe|teclea|presiona|"
+        r"controla|busca (?:el |la |un |una )?archivo|encuentra (?:el |la )?archivo|"
+        r"organiza|instala|descarga|abre (?:el|la) (?:archivo|carpeta)|"
+        r"captura de pantalla|screenshot|recuerdame|recuerda que|"
+        r"genera (?:un )?plugin|crea (?:un )?plugin|automatiza|"
+        r"haz que|necesito que"
+        r")(?!\w)",
+        re.IGNORECASE,
+    )
 
     def __init__(
         self,
@@ -55,20 +72,31 @@ class Assistant:
         llm: LLMClient,
         conversation_store: ConversationStore,
         conversation_id: str | None = None,
+        *,
+        agent: ToolAgent | None = None,
+        awareness: AwarenessStore | None = None,
+        tracker: ActivityTracker | None = None,
     ) -> None:
         self._settings = settings
         self._plugins = plugins
         self._llm = llm
         self._conversation_store = conversation_store
         self._conversation_id = conversation_id or str(uuid.uuid4())[:8]
+        self._agent = agent
+        self._awareness = awareness
+        self._tracker = tracker
+        self._warmed_up = False
+        self._briefing = ""
+        self._session_started = False
         self._context_manager = ContextManager(
             conversation_store,
             max_tokens=settings.llm_max_tokens * 4,  # rough token budget
             reserve_tokens=1000,
             system_prompt=(
-                f"You are {settings.assistant_name}, a concise desktop assistant running locally. "
-                "Answer in the user's language and keep responses brief. Do not claim to have "
-                "executed system actions, because local plugins handle those requests."
+                f"You are {settings.assistant_name}, a warm, proactive desktop assistant running locally. "
+                "Answer in the user's language, keep responses concise, and speak like a trusted human aide. "
+                "You can act on the computer through tools handled by the system. Never claim that an action "
+                "succeeded unless an observation confirms it; if you cannot do something, explain the next attempt."
             ),
         )
         self._system_prompt = self._context_manager._system_prompt
@@ -78,57 +106,141 @@ class Assistant:
         return self._conversation_id
 
     def respond(self, query: str) -> str:
-        """Resolve a query through local plugins first, then the LLM backend with memory."""
+        """Resolve a request using plugins, the autonomous agent, then the LLM."""
         cleaned = query.strip()
         if not cleaned:
             return "Please provide a request."
 
-        # Try local plugins first
         plugin_result = self._plugins.execute(cleaned)
         if plugin_result is not None:
-            # Store the interaction in memory
-            self._conversation_store.add_message(
-                self._conversation_id, "user", cleaned
-            )
-            self._conversation_store.add_message(
-                self._conversation_id, "assistant", plugin_result.message
-            )
+            self._remember_turn(cleaned, plugin_result.message)
             return plugin_result.message
+
+        if self._agent is not None and self._should_use_agent(cleaned):
+            return self._respond_with_agent(cleaned)
 
         if not self._llm.is_configured:
             logger.warning("No plugin matched the query and the LLM client is not configured")
-            return (
+            answer = (
                 "No local plugin handled this request and the LLM backend is not configured. "
                 "Set LLM_API_KEY in the .env file to enable remote answers."
             )
+            self._remember_turn(cleaned, answer)
+            return answer
 
         try:
-            # Build context with conversation history
-            messages = self._context_manager.build_context(
-                self._conversation_id, cleaned
-            )
-            # Use streaming internally, collect for sync response
+            messages = self._context_manager.build_context(self._conversation_id, cleaned)
             response = self._llm.stream_complete_sync(
                 cleaned,
-                system_prompt=messages[0]["content"] if messages and messages[0]["role"] == "system" else self._system_prompt,
+                system_prompt=self._system_prompt_for_request(),
                 history=[
                     type("ChatMessage", (), {"role": m["role"], "content": m["content"]})()
                     for m in messages[1:-1]  # exclude system and current query
                 ],
             )
-
-            # Store the interaction in memory
-            self._conversation_store.add_message(
-                self._conversation_id, "user", cleaned
-            )
-            self._conversation_store.add_message(
-                self._conversation_id, "assistant", response
-            )
-
+            self._remember_turn(cleaned, response)
             return response
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
             return "The language model is currently unavailable. Check the logs and try again."
+
+    # --------------------------------------------------------------- awareness
+    def warm_up(self) -> str:
+        """Scan the machine once and return the greeting for this session."""
+        if self._warmed_up:
+            return self._briefing
+        self._warmed_up = True
+        if self._awareness is not None:
+            try:
+                snapshot = collect_snapshot(
+                    recent_days=self._settings.awareness_recent_days,
+                    max_recent_files=self._settings.awareness_max_recent_files,
+                )
+                self._awareness.record_snapshot(snapshot)
+            except Exception:
+                logger.exception("The initial PC analysis failed")
+            try:
+                self._awareness.begin_session(self._conversation_id)
+                self._session_started = True
+            except Exception:
+                logger.exception("Could not register the session start")
+        self._briefing = self.startup_briefing()
+        return self._briefing
+
+    def shutdown(self) -> None:
+        """Close the session cleanly and persist a short summary."""
+        if self._awareness is None or not self._session_started:
+            return
+        try:
+            tasks = self._awareness.recent_tasks(1)
+            summary = str(tasks[-1].get("query", "")).strip() if tasks else ""
+            self._awareness.end_session(self._conversation_id, summary)
+        except Exception:
+            logger.exception("Could not register the session end")
+        finally:
+            self._session_started = False
+
+    def startup_briefing(self) -> str:
+        """Return the greeting shown when a session starts."""
+        if self._awareness is None:
+            return f"{self._settings.assistant_name} listo."
+        briefing = build_briefing(
+            assistant_name=self._settings.assistant_name,
+            first_run=self._awareness.is_first_run,
+            changes=self._awareness.changes(),
+            latest=self._awareness.latest,
+            last_session=self._awareness.last_session(),
+            recent_tasks=self._awareness.recent_tasks(3),
+            activity_summary=self._tracker.summary() if self._tracker is not None else "",
+        )
+        return briefing.as_text(max_changes=1, max_suggestions=1, max_reminders=1)
+
+    def _awareness_context(self) -> str:
+        parts: list[str] = []
+        if self._awareness is not None:
+            parts.append(self._awareness.context_summary())
+        if self._tracker is not None:
+            parts.append("Actividad reciente: " + self._tracker.summary())
+        return "\n".join(part for part in parts if part)
+
+    def _system_prompt_for_request(self) -> str:
+        context = self._awareness_context()
+        if not context:
+            return self._system_prompt
+        return (
+            f"{self._system_prompt}\n\n"
+            "Contexto en vivo del equipo y del usuario (úsalo para personalizar la respuesta, "
+            "no lo repitas literalmente):\n"
+            f"{context}"
+        )
+
+    # ------------------------------------------------------------------- agent
+    def _should_use_agent(self, query: str) -> bool:
+        normalized = normalize_text(query)
+        if normalized.startswith("/do ") or normalized.startswith("do "):
+            return True
+        return bool(self._AGENT_INTENT.search(normalized))
+
+    @staticmethod
+    def _strip_agent_prefix(query: str) -> str:
+        return re.sub(r"^(?:/do|do)\s+", "", query.strip(), flags=re.IGNORECASE)
+
+    def _respond_with_agent(self, query: str) -> str:
+        goal = self._strip_agent_prefix(query)
+        assert self._agent is not None  # guarded by the caller
+        result = self._agent.run(goal, context=self._awareness_context())
+        answer = result.answer.strip() or "No pude completar la tarea."
+        if not result.success:
+            logger.warning("Agent did not report success for: %s", goal)
+        self._remember_turn(query, answer)
+        return answer
+
+    # ------------------------------------------------------------------ memory
+    def _remember_turn(self, query: str, response: str) -> None:
+        self._conversation_store.add_message(self._conversation_id, "user", query)
+        self._conversation_store.add_message(self._conversation_id, "assistant", response)
+        if self._awareness is not None:
+            self._awareness.record_task(query, response, session_id=self._conversation_id)
 
     def respond_streaming(self, query: str):
         """Stream response for real-time UI updates."""
@@ -139,13 +251,12 @@ class Assistant:
 
         plugin_result = self._plugins.execute(cleaned)
         if plugin_result is not None:
-            self._conversation_store.add_message(
-                self._conversation_id, "user", cleaned
-            )
-            self._conversation_store.add_message(
-                self._conversation_id, "assistant", plugin_result.message
-            )
+            self._remember_turn(cleaned, plugin_result.message)
             yield plugin_result.message
+            return
+
+        if self._agent is not None and self._should_use_agent(cleaned):
+            yield self._respond_with_agent(cleaned)
             return
 
         if not self._llm.is_configured:
@@ -159,38 +270,24 @@ class Assistant:
             messages = self._context_manager.build_context(
                 self._conversation_id, cleaned
             )
-            system_prompt = messages[0]["content"] if messages and messages[0]["role"] == "system" else self._system_prompt
+            system_prompt = self._system_prompt_for_request()
             history = [
                 type("ChatMessage", (), {"role": m["role"], "content": m["content"]})()
                 for m in messages[1:-1]
             ]
 
-            full_response = []
-            async def collect_chunks():
-                async for chunk in self._llm.stream_complete(
-                    cleaned,
-                    system_prompt=system_prompt,
-                    history=history,
-                ):
-                    full_response.append(chunk)
-                    yield chunk
-
-            # Use sync wrapper for now - in real async UI would use async directly
-            yield from self._llm.stream_complete_sync(
+            chunks: list[str] = []
+            for chunk in self._llm.stream_complete_sync(
                 cleaned,
                 system_prompt=system_prompt,
                 history=history,
-            )
+            ):
+                chunks.append(chunk)
+                yield chunk
 
-            response = "".join(full_response) if full_response else ""
-
+            response = "".join(chunks).strip()
             if response:
-                self._conversation_store.add_message(
-                    self._conversation_id, "user", cleaned
-                )
-                self._conversation_store.add_message(
-                    self._conversation_id, "assistant", response
-                )
+                self._remember_turn(cleaned, response)
 
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
@@ -269,6 +366,11 @@ def run_cli(
         settings.assistant_name,
         "voice" if voice_input else "text",
     )
+    greeting = assistant.warm_up()
+    if greeting:
+        print(f"\n{settings.assistant_name}: {greeting}\n", flush=True)
+        if speak_responses:
+            voice.speak(greeting)
     while not stop_event.is_set():
         query = next_query(settings, voice, voice_input)
         if query is None:
@@ -411,8 +513,51 @@ def main(argv: Sequence[str] | None = None) -> int:
         rate=settings.voice_rate,
         listen_timeout=settings.voice_listen_timeout,
         phrase_time_limit=settings.voice_phrase_time_limit,
+        engine=settings.voice_engine,
+        name=settings.voice_name,
+        volume=settings.voice_volume,
     )
-    assistant = Assistant(settings, plugins, llm_client, conversation_store)
+
+    # Continuous awareness: remember the machine between sessions.
+    awareness = None
+    tracker = None
+    if settings.awareness_enabled:
+        try:
+            awareness = AwarenessStore(settings.data_path / "awareness")
+        except Exception:
+            logger.exception("Awareness could not start; continuing without PC memory")
+        if settings.awareness_track_activity:
+            tracker = ActivityTracker(interval=settings.awareness_activity_interval)
+
+    # Autonomous control: mouse, keyboard, apps, files and retry loop.
+    agent = None
+    if settings.agent_enabled:
+        controller = ComputerController(screenshot_dir=settings.data_path / "screenshots")
+        registry = build_default_registry(
+            controller=controller,
+            awareness=awareness,
+            tracker=tracker,
+            project_root=PROJECT_ROOT,
+            enable_control=settings.computer_control_enabled,
+        )
+        agent = ToolAgent(
+            llm_client,
+            registry,
+            max_steps=settings.agent_max_steps,
+            assistant_name=settings.assistant_name,
+        )
+
+    assistant = Assistant(
+        settings,
+        plugins,
+        llm_client,
+        conversation_store,
+        agent=agent,
+        awareness=awareness,
+        tracker=tracker,
+    )
+    if tracker is not None:
+        tracker.start()
 
     want_voice = settings.voice_enabled and not args.no_voice
     speak_responses = want_voice and voice.can_speak
@@ -456,6 +601,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     finally:
+        assistant.shutdown()
+        if tracker is not None:
+            tracker.stop()
         llm_client.close()
         conversation_store.close()
         logger.info("Shutdown complete")
