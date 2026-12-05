@@ -149,7 +149,7 @@ if not exist ".env" (
 echo [OK] Configuracion lista
 echo.
 
-REM ─── 6. LANZAR GUI ─────────────────────────────────────────
+REM ─── 6. LANZAR GUI (usando python del venv) ────────────────
 cls
 echo.
 echo  +----------------------------------------------------------+
@@ -157,7 +157,7 @@ echo  |  Iniciando ASISTENTE_AI...                                |
 echo  +----------------------------------------------------------+
 echo.
 
-python main.py --mode gui
+%PY_CMD% main.py --mode gui
 set "ERR=%ERRORLEVEL%"
 
 if %ERR% neq 0 (
@@ -173,7 +173,7 @@ if %ERR% neq 0 (
     echo.
     echo  Intentando modo texto (CLI)...
     echo.
-    python main.py --mode cli
+    %PY_CMD% main.py --mode cli
 )
 
 echo.

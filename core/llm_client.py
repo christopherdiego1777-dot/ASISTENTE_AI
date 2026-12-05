@@ -169,7 +169,7 @@ class LLMClient:
         """Get or create the async HTTP client."""
         if self._async_client is None:
             self._async_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=5.0, read=self._timeout),
+                timeout=httpx.Timeout(connect=5.0, read=self._timeout, write=10.0, pool=5.0),
                 limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
             )
         return self._async_client
