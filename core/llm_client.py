@@ -1,14 +1,16 @@
-"""Minimal client for OpenAI-compatible and NVIDIA NIM chat endpoints."""
+"""Minimal client for OpenAI-compatible and NVIDIA NIM chat endpoints with streaming support."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal
 
+import httpx
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -74,13 +76,21 @@ class LLMClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._session = self._build_session(max_retries)
+        self._async_client: httpx.AsyncClient | None = None
 
     @property
     def is_configured(self) -> bool:
         """Whether an API key and model are available for remote calls."""
         return bool(self._api_key and self._model)
 
-    def chat(self, messages: Sequence[ChatMessage], *, temperature: float | None = None) -> str:
+    # ==================== SYNCHRONOUS (BLOCKING) METHODS ====================
+
+    def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        temperature: float | None = None,
+    ) -> str:
         """Send a chat history and return the assistant text response.
 
         Raises:
@@ -153,9 +163,176 @@ class LLMClient:
         messages.append(ChatMessage("user", cleaned))
         return self.chat(messages, temperature=temperature)
 
+    # ==================== ASYNC STREAMING METHODS ====================
+
+    async def _get_async_client(self) -> httpx.AsyncClient:
+        """Get or create the async HTTP client."""
+        if self._async_client is None:
+            self._async_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=self._timeout),
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+            )
+        return self._async_client
+
+    async def stream_chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        temperature: float | None = None,
+    ) -> AsyncIterator[str]:
+        """Stream chat completion tokens as they arrive.
+
+        Yields:
+            Text chunks from the assistant response.
+
+        Raises:
+            LLMConfigurationError: The client lacks an API key or messages.
+            LLMRequestError: The endpoint timed out, failed, or returned an
+                HTTP error status.
+            LLMResponseError: The JSON body does not contain usable content.
+        """
+        if not self.is_configured:
+            raise LLMConfigurationError("LLM API key and model must be configured")
+        if not messages:
+            raise LLMConfigurationError("At least one chat message is required")
+
+        body = {
+            "model": self._model,
+            "messages": [{"role": message.role, "content": message.content} for message in messages],
+            "temperature": self._temperature if temperature is None else temperature,
+            "max_tokens": self._max_tokens,
+            "stream": True,
+        }
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
+        client = await self._get_async_client()
+        started = time.monotonic()
+        logger.debug("Streaming chat completion from %s using model %s", self._endpoint, self._model)
+
+        try:
+            async with client.stream(
+                "POST",
+                self._endpoint,
+                headers=headers,
+                json=body,
+            ) as response:
+                if response.status_code >= 400:
+                    detail = (await response.aread()).decode().strip().replace("\n", " ")[:300]
+                    raise LLMRequestError(f"LLM endpoint returned HTTP {response.status_code}: {detail}")
+
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data = line[6:].strip()  # Remove "data: " prefix
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        logger.debug("Skipping malformed SSE chunk: %s", data[:100])
+                        continue
+
+                    content = self._extract_stream_content(chunk)
+                    if content:
+                        yield content
+
+        except httpx.TimeoutException as exc:
+            raise LLMRequestError("The LLM request timed out") from exc
+        except httpx.RequestError as exc:
+            raise LLMRequestError("The LLM endpoint could not be reached") from exc
+
+        elapsed = time.monotonic() - started
+        logger.info("LLM streaming completed in %.2fs", elapsed)
+
+    async def stream_complete(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        history: Sequence[ChatMessage] | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[str]:
+        """Wrap a user prompt with optional context and stream the reply."""
+        cleaned = prompt.strip()
+        if not cleaned:
+            raise LLMConfigurationError("Prompt cannot be empty")
+        messages: list[ChatMessage] = []
+        if system_prompt:
+            messages.append(ChatMessage("system", system_prompt))
+        if history:
+            messages.extend(history)
+        messages.append(ChatMessage("user", cleaned))
+
+        async for chunk in self.stream_chat(messages, temperature=temperature):
+            yield chunk
+
+    # ==================== SYNC STREAMING WRAPPER ====================
+
+    def stream_complete_sync(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        history: Sequence[ChatMessage] | None = None,
+        temperature: float | None = None,
+    ) -> str:
+        """Synchronous wrapper that collects all streamed chunks into a single string.
+
+        Use this when you need a simple blocking call but want streaming internally.
+        For true streaming UIs, use the async methods directly.
+        """
+        import asyncio
+
+        async def collect() -> str:
+            chunks = []
+            async for chunk in self.stream_complete(
+                prompt,
+                system_prompt=system_prompt,
+                history=history,
+                temperature=temperature,
+            ):
+                chunks.append(chunk)
+            return "".join(chunks)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            # Running in an event loop - create a task
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor() as executor:
+                future = executor.submit(asyncio.run, collect())
+                return future.result()
+        else:
+            return asyncio.run(collect())
+
+    # ==================== CLEANUP ====================
+
     def close(self) -> None:
-        """Release the underlying HTTP connection pool."""
+        """Release the underlying HTTP connection pools."""
         self._session.close()
+        if self._async_client is not None:
+            # Fire and forget - don't await in sync context
+            import asyncio
+
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._async_client.aclose())
+            except RuntimeError:
+                asyncio.run(self._async_client.aclose())
+            self._async_client = None
+
+    async def aclose(self) -> None:
+        """Async close for use in async contexts."""
+        self._session.close()
+        if self._async_client is not None:
+            await self._async_client.aclose()
+            self._async_client = None
 
     def __enter__(self) -> LLMClient:
         return self
@@ -167,6 +344,19 @@ class LLMClient:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
+
+    async def __aenter__(self) -> LLMClient:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    # ==================== HELPERS ====================
 
     @staticmethod
     def _resolve_endpoint(base_url: str) -> str:
@@ -215,3 +405,20 @@ class LLMClient:
             if joined:
                 return joined
         raise LLMResponseError("LLM response does not contain assistant content")
+
+    @staticmethod
+    def _extract_stream_content(chunk: Mapping[str, Any]) -> str | None:
+        """Extract text content from a streaming chunk."""
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return None
+        first = choices[0]
+        if not isinstance(first, Mapping):
+            return None
+        delta = first.get("delta")
+        if not isinstance(delta, Mapping):
+            return None
+        content = delta.get("content")
+        if isinstance(content, str):
+            return content
+        return None

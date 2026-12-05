@@ -10,6 +10,7 @@ import queue
 import signal
 import sys
 import threading
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -18,6 +19,7 @@ from typing import Any
 
 from core.config import Settings, get_settings
 from core.llm_client import LLMClient, LLMError
+from core.memory import ConversationStore, ContextManager
 from core.plugin_manager import PluginManager
 from core.voice_engine import VoiceEngine
 from plugins.base_plugin import normalize_text
@@ -43,26 +45,53 @@ class JsonFormatter(logging.Formatter):
 
 
 class Assistant:
-    """Coordinate plugin routing and remote LLM fallback for one session."""
+    """Coordinate plugin routing, memory, and remote LLM fallback for one session."""
 
-    def __init__(self, settings: Settings, plugins: PluginManager, llm: LLMClient) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        plugins: PluginManager,
+        llm: LLMClient,
+        conversation_store: ConversationStore,
+        conversation_id: str | None = None,
+    ) -> None:
         self._settings = settings
         self._plugins = plugins
         self._llm = llm
-        self._system_prompt = (
-            f"You are {settings.assistant_name}, a concise desktop assistant running locally. "
-            "Answer in the user's language and keep responses brief. Do not claim to have "
-            "executed system actions, because local plugins handle those requests."
+        self._conversation_store = conversation_store
+        self._conversation_id = conversation_id or str(uuid.uuid4())[:8]
+        self._context_manager = ContextManager(
+            conversation_store,
+            max_tokens=settings.llm_max_tokens * 4,  # rough token budget
+            reserve_tokens=1000,
+            system_prompt=(
+                f"You are {settings.assistant_name}, a concise desktop assistant running locally. "
+                "Answer in the user's language and keep responses brief. Do not claim to have "
+                "executed system actions, because local plugins handle those requests."
+            ),
         )
+        self._system_prompt = self._context_manager._system_prompt
+
+    @property
+    def conversation_id(self) -> str:
+        return self._conversation_id
 
     def respond(self, query: str) -> str:
-        """Resolve a query through local plugins first, then the LLM backend."""
+        """Resolve a query through local plugins first, then the LLM backend with memory."""
         cleaned = query.strip()
         if not cleaned:
             return "Please provide a request."
 
+        # Try local plugins first
         plugin_result = self._plugins.execute(cleaned)
         if plugin_result is not None:
+            # Store the interaction in memory
+            self._conversation_store.add_message(
+                self._conversation_id, "user", cleaned
+            )
+            self._conversation_store.add_message(
+                self._conversation_id, "assistant", plugin_result.message
+            )
             return plugin_result.message
 
         if not self._llm.is_configured:
@@ -73,10 +102,99 @@ class Assistant:
             )
 
         try:
-            return self._llm.complete(cleaned, system_prompt=self._system_prompt)
+            # Build context with conversation history
+            messages = self._context_manager.build_context(
+                self._conversation_id, cleaned
+            )
+            # Use streaming internally, collect for sync response
+            response = self._llm.stream_complete_sync(
+                cleaned,
+                system_prompt=messages[0]["content"] if messages and messages[0]["role"] == "system" else self._system_prompt,
+                history=[
+                    type("ChatMessage", (), {"role": m["role"], "content": m["content"]})()
+                    for m in messages[1:-1]  # exclude system and current query
+                ],
+            )
+
+            # Store the interaction in memory
+            self._conversation_store.add_message(
+                self._conversation_id, "user", cleaned
+            )
+            self._conversation_store.add_message(
+                self._conversation_id, "assistant", response
+            )
+
+            return response
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
             return "The language model is currently unavailable. Check the logs and try again."
+
+    def respond_streaming(self, query: str):
+        """Stream response for real-time UI updates."""
+        cleaned = query.strip()
+        if not cleaned:
+            yield "Please provide a request."
+            return
+
+        plugin_result = self._plugins.execute(cleaned)
+        if plugin_result is not None:
+            self._conversation_store.add_message(
+                self._conversation_id, "user", cleaned
+            )
+            self._conversation_store.add_message(
+                self._conversation_id, "assistant", plugin_result.message
+            )
+            yield plugin_result.message
+            return
+
+        if not self._llm.is_configured:
+            yield (
+                "No local plugin handled this request and the LLM backend is not configured. "
+                "Set LLM_API_KEY in the .env file to enable remote answers."
+            )
+            return
+
+        try:
+            messages = self._context_manager.build_context(
+                self._conversation_id, cleaned
+            )
+            system_prompt = messages[0]["content"] if messages and messages[0]["role"] == "system" else self._system_prompt
+            history = [
+                type("ChatMessage", (), {"role": m["role"], "content": m["content"]})()
+                for m in messages[1:-1]
+            ]
+
+            full_response = []
+            async def collect_chunks():
+                async for chunk in self._llm.stream_complete(
+                    cleaned,
+                    system_prompt=system_prompt,
+                    history=history,
+                ):
+                    full_response.append(chunk)
+                    yield chunk
+
+            # Use sync wrapper for now - in real async UI would use async directly
+            for chunk in self._llm.stream_complete_sync(
+                cleaned,
+                system_prompt=system_prompt,
+                history=history,
+            ):
+                yield chunk
+
+            response = "".join(full_response) if full_response else ""
+
+            if response:
+                self._conversation_store.add_message(
+                    self._conversation_id, "user", cleaned
+                )
+                self._conversation_store.add_message(
+                    self._conversation_id, "assistant", response
+                )
+
+        except LLMError as exc:
+            logger.error("LLM completion failed: %s", exc)
+            yield "The language model is currently unavailable. Check the logs and try again."
 
 
 class AssistantWindow:
@@ -328,13 +446,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_tokens=settings.llm_max_tokens,
         temperature=settings.llm_temperature,
     )
+
+    # Initialize conversation memory
+    conversation_store = ConversationStore(settings.log_path / "conversations.db")
+
     voice = VoiceEngine(
         language=settings.voice_language,
         rate=settings.voice_rate,
         listen_timeout=settings.voice_listen_timeout,
         phrase_time_limit=settings.voice_phrase_time_limit,
     )
-    assistant = Assistant(settings, plugins, llm_client)
+    assistant = Assistant(settings, plugins, llm_client, conversation_store)
 
     want_voice = settings.voice_enabled and not args.no_voice
     speak_responses = want_voice and voice.can_speak
@@ -379,6 +501,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     finally:
         llm_client.close()
+        conversation_store.close()
         logger.info("Shutdown complete")
 
 

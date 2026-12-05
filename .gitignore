@@ -49,3 +49,16 @@ desktop.ini
 *.sqlite3
 *.db
 .cache/
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Frontend build
+ui/web/frontend/dist/
+ui/web/frontend/.vite/
+
+# TypeScript
+*.tsbuildinfo
