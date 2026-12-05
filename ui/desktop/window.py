@@ -33,20 +33,20 @@ except Exception:  # pragma: no cover - Pillow is an optional enhancement
 # Windows renders every pixel of this exact colour fully transparent.
 KEY_COLOR = "#010203"
 WINDOW_WIDTH = 640
-WINDOW_HEIGHT = 420
+WINDOW_HEIGHT = 480
 
 ORB_CENTER_X = WINDOW_WIDTH / 2
 ORB_CENTER_Y = 112.0
 ORB_IMAGE_SIZE = 220
 
 STATUS_Y = 214
-RESPONSE_CENTER_Y = 260
+RESPONSE_CENTER_Y = 286
 RESPONSE_MAX_WIDTH = 480
 
 INPUT_LEFT = 96
 INPUT_RIGHT = WINDOW_WIDTH - 96
-INPUT_Y = 340
-INPUT_LINE_Y = 362
+INPUT_Y = 410
+INPUT_LINE_Y = 432
 
 TICK_MS = 33
 REVEAL_CPS = 60.0
@@ -140,7 +140,7 @@ class AssistantWindow:
         screen_w = root.winfo_screenwidth()
         screen_h = root.winfo_screenheight()
         pos_x = max(0, (screen_w - WINDOW_WIDTH) // 2)
-        pos_y = max(0, int(screen_h * 0.56))
+        pos_y = max(0, int(screen_h * 0.52))
         root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+{pos_x}+{pos_y}")
 
         canvas = tk.Canvas(
@@ -436,6 +436,9 @@ class AssistantWindow:
             self._buffer.end()
         elif event.char and event.char.isprintable() and len(self._buffer) < MAX_INPUT_CHARS:
             self._buffer.insert(event.char)
+            if self._response_text and not self._busy:
+                self._hide_response()
+                self._set_state(OrbState.IDLE)
         else:
             return "break"
         self._refresh_input()
@@ -558,7 +561,10 @@ class AssistantWindow:
                 self._reveal_index = min(target, len(self._response_text))
                 self._render_response(1.0, self._reveal_index)
                 if self._reveal_index >= len(self._response_text):
-                    self._hold_until = now + HOLD_SECONDS
+                    # Longer answers stay a little longer so they can be read.
+                    self._hold_until = now + max(
+                        HOLD_SECONDS, min(20.0, len(self._response_text) * 0.06)
+                    )
             return
         if self._hold_until and now >= self._hold_until:
             if not self._fade_start:
@@ -634,7 +640,7 @@ class AssistantWindow:
             )
         return ImageTk.PhotoImage(image)
 
-    def _wrap(self, text: str, max_width: float, max_lines: int = 3) -> list[str]:
+    def _wrap(self, text: str, max_width: float, max_lines: int = 4) -> list[str]:
         words = text.split()
         if not words:
             return []

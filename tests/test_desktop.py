@@ -157,7 +157,7 @@ class _WrapSubject:
 
 
 class TestWrap:
-    def _wrap(self, text: str, width: float, max_lines: int = 3) -> list[str]:
+    def _wrap(self, text: str, width: float, max_lines: int = 4) -> list[str]:
         return AssistantWindow._wrap(_WrapSubject(), text, width, max_lines)
 
     def test_short_text_stays_on_one_line(self) -> None:
@@ -178,3 +178,8 @@ class TestWrap:
 
     def test_empty_text_returns_no_lines(self) -> None:
         assert self._wrap("   ", 10) == []
+
+    def test_default_allows_four_lines_without_truncation(self) -> None:
+        lines = self._wrap("aa bb cc dd ee ff gg hh", 5)
+        assert len(lines) == 4
+        assert all("\u2026" not in line for line in lines)
