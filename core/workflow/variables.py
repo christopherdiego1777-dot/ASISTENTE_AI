@@ -261,7 +261,7 @@ class VariableContext:
 
     def _build_context(self, additional_context: dict | None = None, unwrap_secrets: bool = False) -> dict:
         """Build combined context from all scopes."""
-        # ChainMap searches from last to first, so reverse for correct precedence
+        # ChainMap searches from first to last, so order matters: workflow > step > loop
         combined = {}
         for scope in self._scopes:
             for k, v in scope.items():
@@ -270,9 +270,10 @@ class VariableContext:
                 else:
                     combined[k] = v
         
-        # Add special namespaces
+        # Add special namespaces - workflow scope should be searched FIRST
+        # self._scopes[1:] = [workflow, step, loop] - search workflow first
         context = {
-            "variables": ChainMap(*reversed(self._scopes[1:])),  # workflow, step, loop
+            "variables": ChainMap(*self._scopes[1:]),  # workflow > step > loop
             "steps": StepOutputProxy(self),
             "env": EnvProxy(),
         }
@@ -434,7 +435,7 @@ class VariableContext:
 
     def _build_context(self, additional_context: dict | None = None, unwrap_secrets: bool = False) -> dict:
         """Build combined context from all scopes."""
-        # ChainMap searches from last to first, so reverse for correct precedence
+        # ChainMap searches from first to last, so order matters: workflow > step > loop
         combined = {}
         for scope in self._scopes:
             for k, v in scope.items():
@@ -443,9 +444,10 @@ class VariableContext:
                 else:
                     combined[k] = v
         
-        # Add special namespaces
+        # Add special namespaces - workflow scope should be searched FIRST
+        # self._scopes[1:] = [workflow, step, loop] - search workflow first
         context = {
-            "variables": ChainMap(*reversed(self._scopes[1:])),  # workflow, step, loop
+            "variables": ChainMap(*self._scopes[1:]),  # workflow > step > loop
             "steps": StepOutputProxy(self),
             "env": EnvProxy(),
         }
