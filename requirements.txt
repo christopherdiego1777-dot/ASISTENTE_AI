@@ -14,5 +14,13 @@ fastapi>=0.109,<1.0
 uvicorn>=0.27,<1.0
 python-multipart>=0.0.6,<1.0
 
+# Imported directly by the workflow engine, so they must be declared even
+# when another package happens to pull them in transitively.
+aiohttp>=3.9,<4.0
+croniter>=2.0,<7.0
+jinja2>=3.1,<4.0
+PyYAML>=6.0,<7.0
+urllib3>=2.0,<3.0
+
 # Microphone backend required by SpeechRecognition
 PyAudio>=0.2.14,<0.3
