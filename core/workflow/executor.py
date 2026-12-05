@@ -5,27 +5,18 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
-import time
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from .schema import (
+    StepResult,
+    StepType,
     WorkflowDefinition,
     WorkflowStep,
-    WorkflowVariable,
-    StepType,
-    RetryPolicy,
-    FallbackConfig,
-    CompensationConfig,
-    WorkflowResult,
-    StepResult,
-    StepExecution,
 )
+from .state_store import WorkflowStateStore
 from .variables import VariableContext
-from .state_store import WorkflowStateStore, WorkflowRun
 
 
 @dataclass
@@ -70,8 +61,8 @@ class WorkflowExecutor:
         trigger_type: str = "manual",
     ) -> dict:
         """Execute a complete workflow."""
-        # Initialize variables
-        variables = VariableContext()
+        # Initialize variables with isolated global scope (no shared singleton)
+        variables = VariableContext(global_scope={})
         for var_def in workflow.variables:
             if var_def.default is not None:
                 variables.set(var_def.name, var_def.default, scope="workflow")
@@ -258,32 +249,42 @@ class WorkflowExecutor:
         }
     
     def _build_execution_stages(self, workflow: WorkflowDefinition) -> list[list[str]]:
-        """Build execution stages based on dependencies (topological sort with parallel groups)."""
+        """Build execution stages based on dependencies (topological sort with parallel groups).
+
+        Steps without uncompleted dependencies are grouped into the same stage and
+        may run in parallel. Within every stage the original declaration order is
+        preserved, so execution (and the resulting ``completed_steps`` list) is
+        deterministic across processes, independent of Python's hash seed.
+        """
         step_map = {step.id: step for step in workflow.steps}
+        order = {step.id: index for index, step in enumerate(workflow.steps)}
         in_degree = {step.id: 0 for step in workflow.steps}
-        
+
         # Calculate in-degrees
         for step in workflow.steps:
             for dep in step.depends_on:
                 if dep in in_degree:
                     in_degree[step.id] += 1
-        
-        stages = []
-        remaining = set(step_map.keys())
-        
+
+        stages: list[list[str]] = []
+        # Use an ordered list (not a set) to keep the result deterministic.
+        remaining = [step.id for step in workflow.steps]
+
         while remaining:
             # Find all steps with in-degree 0 (no uncompleted dependencies)
             current_stage = [
                 step_id for step_id in remaining
                 if in_degree[step_id] == 0
             ]
-            
+
             if not current_stage:
                 # Circular dependency or error
                 raise ValueError("Circular dependency detected in workflow")
-            
+
+            # Stable declaration order within the stage
+            current_stage.sort(key=lambda step_id: order[step_id])
             stages.append(current_stage)
-            
+
             # Remove completed steps and update in-degrees
             for step_id in current_stage:
                 remaining.remove(step_id)
@@ -292,7 +293,7 @@ class WorkflowExecutor:
                 for other_step in workflow.steps:
                     if step_id in other_step.depends_on:
                         in_degree[other_step.id] -= 1
-        
+
         return stages
     
     def _get_step(self, workflow: WorkflowDefinition, step_id: str) -> WorkflowStep:
@@ -309,13 +310,12 @@ class WorkflowExecutor:
     ) -> StepResult:
         """Execute a single workflow step."""
         # Check condition if present
-        if step.condition:
-            if not self._evaluate_condition(step.condition, context.variables):
-                return StepResult(
-                    success=True,
-                    output=None,
-                    metadata={"skipped": True, "reason": "condition_false"},
-                )
+        if step.condition and not self._evaluate_condition(step.condition, context.variables):
+            return StepResult(
+                success=True,
+                output=None,
+                metadata={"skipped": True, "reason": "condition_false"},
+            )
         
         # Apply timeout
         timeout = step.timeout_seconds or self.default_timeout_seconds
@@ -533,7 +533,6 @@ class WorkflowExecutor:
         config = step.config
         items_expr = config.get("items", [])
         iterator_var = config.get("iterator_variable", "item")
-        body_steps = config.get("body", [])
         max_iterations = config.get("max_iterations", 100)
         
         # Render items
@@ -612,13 +611,10 @@ class WorkflowExecutor:
         }
         rendered_body = None
         if body:
-            if isinstance(body, str):
-                rendered_body = context.variables.render(body)
-            else:
-                rendered_body = body
+            rendered_body = context.variables.render(body) if isinstance(body, str) else body
         
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:  # noqa: SIM117
                 async with session.request(
                     method,
                     rendered_url,
@@ -749,12 +745,10 @@ class WorkflowExecutor:
         """Execute compensation action for failed step."""
         if not step.compensation:
             return
-        
-        compensation_type = step.compensation.type
-        compensation_config = step.compensation.config
-        
+
         # Log compensation action
         # In a full implementation, this would execute rollback/cleanup logic
+        # using step.compensation.type and step.compensation.config.
         pass
 
 

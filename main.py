@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import queue
@@ -19,7 +20,7 @@ from typing import Any
 
 from core.config import Settings, get_settings
 from core.llm_client import LLMClient, LLMError
-from core.memory import ConversationStore, ContextManager
+from core.memory import ContextManager, ConversationStore
 from core.plugin_manager import PluginManager
 from core.voice_engine import VoiceEngine
 from plugins.base_plugin import normalize_text
@@ -175,12 +176,11 @@ class Assistant:
                     yield chunk
 
             # Use sync wrapper for now - in real async UI would use async directly
-            for chunk in self._llm.stream_complete_sync(
+            yield from self._llm.stream_complete_sync(
                 cleaned,
                 system_prompt=system_prompt,
                 history=history,
-            ):
-                yield chunk
+            )
 
             response = "".join(full_response) if full_response else ""
 
@@ -503,13 +503,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         )
                         msg_id = cur.lastrowid
                         # Also index in chroma
-                        try:
+                        with contextlib.suppress(Exception):
                             self._collection.add(
                                 documents=[content], metadatas=[{"conversation_id": conv_id, "role": role}],
                                 ids=[f"{conv_id}_{msg_id}"]
                             )
-                        except Exception:
-                            pass
                         return msg_id
                 def get_messages(self, conv_id, limit=50):
                     with self._conn() as conn:

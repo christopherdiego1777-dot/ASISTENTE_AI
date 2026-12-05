@@ -6,7 +6,7 @@ import json
 import logging
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,12 @@ from chromadb.config import Settings as ChromaSettings
 from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
+
+# chromadb's optional PostHog telemetry is broken in some releases: even with
+# anonymized_telemetry=False it logs noisy ERROR lines ("capture() takes 1
+# positional argument"). Silence only that logger, which carries no value and
+# makes a healthy run look like it failed.
+logging.getLogger("chromadb.telemetry.product.posthog").setLevel(logging.CRITICAL)
 
 # Embedding model for semantic search
 _EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -105,10 +111,8 @@ class ConversationStore:
                     # Try to reset the chroma directory
                     import shutil
                     if self._chroma_path.exists():
-                        try:
+                        with suppress(Exception):
                             shutil.rmtree(self._chroma_path)
-                        except Exception:
-                            pass
                     self._chroma_path.mkdir(parents=True, exist_ok=True)
                 else:
                     # Last resort: use in-memory client
@@ -381,7 +385,7 @@ class ConversationStore:
 
             matches = []
             if results["ids"] and results["ids"][0]:
-                for i, msg_id in enumerate(results["ids"][0]):
+                for i, _msg_id in enumerate(results["ids"][0]):
                     distance = results["distances"][0][i]
                     similarity = 1 - distance  # Cosine distance to similarity
                     if similarity >= min_similarity:

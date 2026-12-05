@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
-from unittest.mock import Mock, patch
 
 import pytest
 
-from core.memory.conversation_store import ConversationStore
 from core.memory.context_manager import ContextManager
+from core.memory.conversation_store import ConversationStore
 
 
 class TestConversationStore:

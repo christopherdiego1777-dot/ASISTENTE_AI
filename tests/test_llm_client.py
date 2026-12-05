@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from core.llm_client import (
+    KNOWN_MODELS,
     ChatMessage,
     LLMClient,
     LLMConfigurationError,
@@ -25,6 +26,7 @@ def client() -> Iterator[LLMClient]:
         api_key="test-key",
         model="test-model",
         max_retries=0,
+        enable_fallback=False,  # Disable fallback for unit tests
     )
     yield instance
     instance.close()
@@ -180,3 +182,32 @@ def test_payload_without_content_raises_response_error(client: LLMClient, payloa
 
     with patch.object(client._session, "post", return_value=response), pytest.raises(LLMResponseError):
         client.chat([ChatMessage("user", "question")])
+
+
+def test_reasoning_content_is_used_when_content_is_empty(client: LLMClient) -> None:
+    """Reasoning models return content=null and text in reasoning_content."""
+    response = build_response(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "reasoning_content": "  the actual answer  ",
+                    }
+                }
+            ]
+        }
+    )
+
+    with patch.object(client._session, "post", return_value=response):
+        answer = client.chat([ChatMessage("user", "question")])
+
+    assert answer == "the actual answer"
+
+
+def test_known_models_use_the_real_550b_api_id() -> None:
+    """The API exposes nvidia/nemotron-3-ultra-550b-a55b, not the short alias."""
+    assert KNOWN_MODELS[0] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert "nvidia/nemotron-3-ultra" not in KNOWN_MODELS
+    # Dead model ids that returned HTTP 410/404 must not be used as fallbacks.
+    assert "meta/llama-3.1-70b-instruct" not in KNOWN_MODELS

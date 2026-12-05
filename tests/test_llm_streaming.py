@@ -6,15 +6,12 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
 import pytest
 
 from core.llm_client import (
     ChatMessage,
     LLMClient,
-    LLMConfigurationError,
     LLMRequestError,
-    LLMResponseError,
 )
 
 
@@ -27,7 +24,7 @@ class _MockAsyncResponse:
         self.status_code = status_code
         self._aread_data = b""
 
-    async def __aenter__(self) -> "_MockAsyncResponse":
+    async def __aenter__(self) -> _MockAsyncResponse:
         return self
 
     async def __aexit__(self, *args: Any) -> None:
@@ -128,10 +125,12 @@ class TestStreamingChat:
         mock_async_client = AsyncMock()
         mock_async_client.stream = Mock(return_value=MockStreamCM())
 
-        with patch.object(client, "_get_async_client", return_value=mock_async_client):
-            with pytest.raises(LLMRequestError, match="401"):
-                async for _ in client.stream_chat([ChatMessage("user", "Hi")]):
-                    pass
+        with (
+            patch.object(client, "_get_async_client", return_value=mock_async_client),
+            pytest.raises(LLMRequestError, match="401"),
+        ):
+            async for _ in client.stream_chat([ChatMessage("user", "Hi")]):
+                pass
 
     @pytest.mark.asyncio
     async def test_stream_chat_handles_malformed_json(self, client: LLMClient) -> None:

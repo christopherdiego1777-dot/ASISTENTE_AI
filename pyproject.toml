@@ -80,6 +80,8 @@ extend-exclude = [".venv", "build", "dist", "logs"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM"]
+# B008: FastAPI's `Depends(...)` in argument defaults is the documented idiom.
+ignore = ["B008"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["core", "plugins"]

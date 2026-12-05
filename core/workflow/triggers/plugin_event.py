@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
 from uuid import uuid4
-
-from .base import BaseTrigger, TriggerType
 
 
 @dataclass
@@ -74,9 +71,8 @@ class PluginEventTrigger:
             return False
         
         # Check event name from event_data
-        if event_data and "event" in event_data:
-            if event_data["event"] != self.event:
-                return False
+        if event_data and "event" in event_data and event_data["event"] != self.event:
+            return False
         
         # Apply filter if configured
         if self.filter and event_data:
@@ -119,4 +115,3 @@ class PluginEventTrigger:
         self.updated_at = datetime.now()
 
 
-from uuid import uuid4

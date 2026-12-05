@@ -2,38 +2,26 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
+import contextlib
+import importlib.util
 from typing import Any
-from uuid import uuid4
 
-from .base import BaseTrigger, TriggerType
 from .cron import CronTrigger
 from .file_watch import FileWatchTrigger
-from .webhook import WebhookTrigger
 from .manual import ManualTrigger
 from .plugin_event import PluginEventTrigger
+from .webhook import WebhookTrigger
+
+# Optional dependencies are detected without importing them at module level.
+# The concrete classes are imported lazily at the call sites that use them.
+HAS_APSCHEDULER = importlib.util.find_spec("apscheduler") is not None
+HAS_WATCHDOG = importlib.util.find_spec("watchdog") is not None
+HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
 
 try:
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-    from apscheduler.triggers.cron import CronTrigger as APSchedulerCronTrigger
-    HAS_APSCHEDULER = True
-except ImportError:
-    HAS_APSCHEDULER = False
-
-try:
-    from watchdog.observers import Observer
-    from watchdog.events import FileSystemEventHandler
-    HAS_WATCHDOG = True
-except ImportError:
-    HAS_WATCHDOG = False
-
-try:
-    from fastapi import FastAPI, Request, HTTPException
     from fastapi.responses import JSONResponse
-    HAS_FASTAPI = True
-except ImportError:
-    HAS_FASTAPI = False
+except ImportError:  # pragma: no cover - fastapi is optional
+    JSONResponse = None  # type: ignore[assignment,misc]
 
 
 class TriggerManager:
@@ -164,7 +152,7 @@ class TriggerManager:
         
         from apscheduler.triggers.cron import CronTrigger as APSchedulerCronTrigger
         
-        for trigger_id, trigger in self._triggers.items():
+        for _trigger_id, trigger in self._triggers.items():
             if isinstance(trigger, CronTrigger) and trigger.enabled:
                 self._scheduler.add_job(
                     self._execute_cron_trigger,
@@ -189,13 +177,11 @@ class TriggerManager:
             return
         
         # Execute workflow
-        try:
+        with contextlib.suppress(Exception):
             await self.executor.execute_workflow(
                 workflow,
                 trigger.variables if hasattr(trigger, 'variables') else {}
             )
-        except Exception:
-            pass
     
     def _create_file_watch_handler(self, trigger):
         """Create a file system event handler for a file watch trigger."""
@@ -255,20 +241,18 @@ class TriggerManager:
         if not workflow:
             return
         
-        try:
+        with contextlib.suppress(Exception):
             await self.executor.execute_workflow(workflow, event_data)
-        except Exception:
-            pass
     
     def register_webhook(self, trigger: Any, app: Any) -> None:
         """Register webhook endpoint with FastAPI app."""
         if not HAS_FASTAPI:
             raise RuntimeError("FastAPI not available for webhook registration")
         
-        from fastapi import Request, HTTPException
+        from fastapi import HTTPException
         
         @app.api_route(trigger.path, methods=trigger.methods)
-        async def webhook_endpoint(request: Request):
+        async def webhook_endpoint(request):
             # Verify signature
             if trigger.secret:
                 body = await request.body()
@@ -322,19 +306,21 @@ class TriggerManager:
         triggered_count = 0
         
         for trigger in self._triggers.values():
-            if isinstance(trigger, PluginEventTrigger) and trigger.enabled:
-                if trigger.matches_event(plugin, {"event": event, "data": event_data}):
-                    workflow = self._workflows.get(trigger.workflow_name)
-                    if workflow:
-                        # Execute workflow
-                        import asyncio
-                        asyncio.create_task(self.executor.execute_workflow(
-                            workflow,
-                            {"event_data": event_data, "plugin": plugin, "event": event}
-                        ))
-                        triggered_count += 1
+            if (
+                isinstance(trigger, PluginEventTrigger)
+                and trigger.enabled
+                and trigger.matches_event(plugin, {"event": event, "data": event_data})
+            ):
+                workflow = self._workflows.get(trigger.workflow_name)
+                if workflow:
+                    # Execute workflow
+                    import asyncio
+                    asyncio.create_task(self.executor.execute_workflow(
+                        workflow,
+                        {"event_data": event_data, "plugin": plugin, "event": event}
+                    ))
+                    triggered_count += 1
         
         return triggered_count
 
 
-from uuid import uuid4

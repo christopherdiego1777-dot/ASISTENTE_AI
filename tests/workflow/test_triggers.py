@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
-import pytest
 import tempfile
-from pathlib import Path
 from datetime import datetime
-from unittest.mock import Mock, patch, MagicMock
+from pathlib import Path
+from unittest.mock import Mock
 
-from core.workflow.triggers import TriggerManager, CronTrigger, FileWatchTrigger, WebhookTrigger, ManualTrigger, PluginEventTrigger
+import pytest
+
 from core.workflow.schema import WorkflowDefinition
+from core.workflow.triggers import (
+    CronTrigger,
+    FileWatchTrigger,
+    ManualTrigger,
+    PluginEventTrigger,
+    TriggerManager,
+    WebhookTrigger,
+)
 
 
 class TestCronTrigger:
@@ -141,8 +149,8 @@ class TestWebhookTrigger:
         )
         
         # Valid signature
-        import hmac
         import hashlib
+        import hmac
         payload = b'{"test": "data"}'
         signature = hmac.new(b"secret123", payload, hashlib.sha256).hexdigest()
         assert trigger.verify_signature(payload, signature)
@@ -242,7 +250,6 @@ class TestTriggerManager:
     @pytest.fixture
     def trigger_manager(self, mock_executor, mock_state_store):
         """Create trigger manager with mocks."""
-        from core.workflow.triggers import TriggerManager
         return TriggerManager(mock_executor, mock_state_store)
 
     def test_trigger_manager_registration(self, trigger_manager):

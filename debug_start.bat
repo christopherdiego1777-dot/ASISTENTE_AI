@@ -84,7 +84,7 @@ if not exist ".env" (
     ) else (
         echo LLM_API_KEY= > .env
         echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1 >> .env
-        echo LLM_MODEL=meta/llama-3.1-70b-instruct >> .env
+        echo LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b >> .env
         echo ASSISTANT_NAME=Jarvis >> .env
         echo VOICE_ENABLED=true >> .env
     )
@@ -100,7 +100,7 @@ echo ============================================================
 %PY_CMD% main.py --mode gui
 set ERR=%ERRORLEVEL%
 
-if %ERR% neq 0 (
+if not "%ERR%"=="0" (
     echo.
     echo [ERROR] GUI fallo con codigo %ERR%
     echo Causas: falta LLM_API_KEY en .env

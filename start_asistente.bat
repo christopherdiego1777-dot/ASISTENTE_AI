@@ -8,41 +8,46 @@ title ASISTENTE_AI - Iniciando...
 color 0A
 chcp 65001 >nul
 
-REM ─── Config ────────────────────────────────────────────────
+REM --- Config -------------------------------------------------
 set "SCRIPT_DIR=%~dp0"
-echo [DEBUG] Directorio del script: %SCRIPT_DIR%
 cd /d "%SCRIPT_DIR%"
 if errorlevel 1 (
     echo ERROR: No se puede cambiar al directorio %SCRIPT_DIR%
     pause
     exit /b 1
 )
-echo [OK] Directorio de trabajo: %CD%
 
 cls
 echo.
 echo  +----------------------------------------------------------+
-echo  |  ASISTENTE_AI  v0.1                                       |
-echo  |  Asistente de escritorio modular                          |
+echo  ^|  ASISTENTE_AI  v0.1                                      ^|
+echo  ^|  Asistente de escritorio modular                         ^|
 echo  +----------------------------------------------------------+
 echo.
 
-REM ─── 1. Python ─────────────────────────────────────────────
+REM --- 1. Python ----------------------------------------------
 echo [1/6] Buscando Python...
 set "PY_CMD="
-python --version >nul 2>&1 && set "PY_CMD=python"
-if not defined PY_CMD py -3 --version >nul 2>&1 && set "PY_CMD=py -3"
-if not defined PY_CMD py --version >nul 2>&1 && set "PY_CMD=py"
+python --version >nul 2>&1
+if not errorlevel 1 set "PY_CMD=python"
+if not defined PY_CMD (
+    py -3 --version >nul 2>&1
+    if not errorlevel 1 set "PY_CMD=py -3"
+)
+if not defined PY_CMD (
+    py --version >nul 2>&1
+    if not errorlevel 1 set "PY_CMD=py"
+)
 
 if not defined PY_CMD (
     echo.
     echo  +----------------------------------------------------------+
-    echo  |  ERROR: Python NO encontrado                              |
-    echo  |                                                          |
-    echo  |  1. Instala Python 3.10+ desde:                          |
-    echo  |     https://www.python.org/downloads/                    |
-    echo  |  2. Marca "Add Python to PATH" en el instalador          |
-    echo  |  3. Reinicia el PC                                       |
+    echo  ^|  ERROR: Python NO encontrado                             ^|
+    echo  ^|                                                          ^|
+    echo  ^|  1. Instala Python 3.10+ desde:                          ^|
+    echo  ^|     https://www.python.org/downloads/                    ^|
+    echo  ^|  2. Marca "Add Python to PATH" en el instalador          ^|
+    echo  ^|  3. Reinicia el PC                                       ^|
     echo  +----------------------------------------------------------+
     echo.
     pause
@@ -53,7 +58,7 @@ echo [OK] Python encontrado: %PY_CMD%
 %PY_CMD% --version
 echo.
 
-REM ─── 2. Entorno virtual ────────────────────────────────────
+REM --- 2. Entorno virtual -------------------------------------
 echo [2/6] Preparando entorno virtual (.venv)...
 if not exist ".venv" (
     echo      Creando .venv...
@@ -73,7 +78,7 @@ if not exist ".venv" (
 echo [OK] Entorno virtual listo
 echo.
 
-REM ─── 3. Activar venv ───────────────────────────────────────
+REM --- 3. Activar venv ----------------------------------------
 echo [3/6] Activando entorno virtual...
 if not exist ".venv\Scripts\activate.bat" (
     echo.
@@ -94,38 +99,41 @@ if errorlevel 1 (
 echo [OK] Entorno virtual activado
 echo.
 
-REM ─── 4. Dependencias ───────────────────────────────────────
-echo [4/6] Instalando/actualizando dependencias...
-echo      Actualizando pip...
-python -m pip install --upgrade pip --quiet
-echo      Instalando ASISTENTE_AI...
-pip install -e . --quiet
+REM --- 4. Dependencias ----------------------------------------
+echo [4/6] Verificando dependencias...
+python -c "import core, pydantic, fastapi" >nul 2>&1
 if errorlevel 1 (
-    echo      [WARN] Fallo 'pip install -e .', instalando paquetes basicos...
-    pip install pydantic pydantic-settings python-dotenv requests httpx psutil SpeechRecognition pyttsx3 PyAutoGUI chromadb sentence-transformers fastapi uvicorn python-multipart --quiet
+    echo      Instalando dependencias, la primera vez puede tardar...
+    python -m pip install --upgrade pip --quiet
+    pip install -e . --quiet
     if errorlevel 1 (
-        echo.
-        echo  ERROR: No se pudieron instalar las dependencias
-        echo  Intenta manual: pip install -e .
-        echo.
-        pause
-        exit /b 1
+        echo      [WARN] Fallo 'pip install -e .', instalando paquetes basicos...
+        pip install pydantic pydantic-settings python-dotenv requests httpx psutil SpeechRecognition pyttsx3 PyAutoGUI chromadb sentence-transformers fastapi uvicorn python-multipart --quiet
+        if errorlevel 1 (
+            echo.
+            echo  ERROR: No se pudieron instalar las dependencias
+            echo  Intenta manual: pip install -e .
+            echo.
+            pause
+            exit /b 1
+        )
     )
 )
-echo [OK] Dependencias instaladas
+echo [OK] Dependencias listas
 echo.
 
-REM ─── 5. Configuración .env ─────────────────────────────────
+REM --- 5. Configuracion .env ----------------------------------
 echo [5/6] Verificando configuracion (.env)...
 if not exist ".env" (
     if exist ".env.example" (
         copy /y .env.example .env >nul
         echo      .env creado desde .env.example
+        echo      [IMPORTANTE] Edita .env y agrega tu LLM_API_KEY
     ) else (
         echo      Creando .env basico...
         echo LLM_API_KEY= > .env
         echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1 >> .env
-        echo LLM_MODEL=nvidia/nemotron-3-ultra >> .env
+        echo LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b >> .env
         echo LLM_TEMPERATURE=0.7 >> .env
         echo LLM_MAX_TOKENS=2048 >> .env
         echo LLM_TIMEOUT_SECONDS=30 >> .env
@@ -149,12 +157,12 @@ if not exist ".env" (
 echo [OK] Configuracion lista
 echo.
 
-REM ─── 6. Verificar main.py ──────────────────────────────────
+REM --- 6. Verificar main.py -----------------------------------
 echo [6/6] Verificando main.py...
 if not exist "main.py" (
     echo.
     echo  ERROR: No se encuentra main.py
-    echo  Asegurate de extraer el ZIP completo (clic derecho > Extraer todo)
+    echo  Asegurate de extraer el ZIP completo ^(clic derecho ^> Extraer todo^)
     echo.
     pause
     exit /b 1
@@ -162,36 +170,37 @@ if not exist "main.py" (
 echo [OK] main.py encontrado
 echo.
 
-REM ─── 7. LANZAR GUI (usando python del venv) ────────────────
+REM --- 7. LANZAR GUI (usando python del venv) -----------------
 cls
 echo.
 echo  +----------------------------------------------------------+
-echo  |  Iniciando ASISTENTE_AI...                                |
+echo  ^|  Iniciando ASISTENTE_AI...                               ^|
 echo  +----------------------------------------------------------+
 echo.
 
 python main.py --mode gui
 set "ERR=%ERRORLEVEL%"
 
-if %ERR% neq 0 (
+if not "%ERR%"=="0" (
     echo.
     echo  +----------------------------------------------------------+
-    echo  |  La GUI termino con error (codigo %ERR%)                |
-    echo  |                                                          |
-    echo  |  Causas comunes:                                       |
-    echo  |   - Falta LLM_API_KEY en .env (edita el archivo)       |
-    echo  |   - Key gratis: https://build.nvidia.com/explore       |
-    echo  |   - Primera vez: espera a que descargue modelos        |
+    echo  ^|  La GUI termino con error, codigo %ERR%                  ^|
+    echo  ^|                                                          ^|
+    echo  ^|  Causas comunes:                                         ^|
+    echo  ^|   - Falta LLM_API_KEY en .env, edita el archivo          ^|
+    echo  ^|   - Key gratis: https://build.nvidia.com/explore         ^|
+    echo  ^|   - Primera vez: espera a que descargue modelos          ^|
+    echo  ^|   - tkinter no disponible: usa Python de python.org      ^|
     echo  +----------------------------------------------------------+
     echo.
-    echo  Intentando modo texto (CLI)...
+    echo  Intentando modo texto ^(CLI^)...
     echo.
     python main.py --mode cli
 )
 
 echo.
 echo  +----------------------------------------------------------+
-echo  |  ASISTENTE_AI finalizado                                 |
+echo  ^|  ASISTENTE_AI finalizado                                 ^|
 echo  +----------------------------------------------------------+
 echo.
 echo Presiona ENTER para cerrar...

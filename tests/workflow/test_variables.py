@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from core.workflow.variables import VariableContext, SecretValue
+
+from core.workflow.variables import VariableContext
 
 
 class TestVariableContextBasic:
@@ -164,7 +165,7 @@ class TestJinja2Templating:
         
         # Or can be configured to raise
         ctx.set_strict_mode(True)
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError):
             ctx.render("{{ missing_var }}")
 
     def test_template_with_step_outputs(self):

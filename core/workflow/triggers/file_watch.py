@@ -5,10 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
-
-from .base import BaseTrigger, TriggerType
 
 
 @dataclass
@@ -135,4 +132,3 @@ class FileWatchTrigger:
         self.updated_at = datetime.now()
 
 
-from uuid import uuid4

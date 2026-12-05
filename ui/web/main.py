@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import logging
-import uuid
-from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from main import Assistant
 from pydantic import BaseModel, Field
 
-from core.config import Settings, get_settings
+from core.config import get_settings
 from core.llm_client import LLMClient
-from core.memory import ConversationStore, ContextManager
+from core.memory import ConversationStore
 from core.plugin_manager import PluginManager
-from core.voice_engine import VoiceEngine
-from main import Assistant
 
 logger = logging.getLogger(__name__)
 
@@ -46,13 +44,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
 
     _conversation_store = ConversationStore(settings.log_path / "conversations.db")
-
-    voice = VoiceEngine(
-        language=settings.voice_language,
-        rate=settings.voice_rate,
-        listen_timeout=settings.voice_listen_timeout,
-        phrase_time_limit=settings.voice_phrase_time_limit,
-    )
 
     _assistant = Assistant(
         settings=settings,
@@ -278,10 +269,8 @@ async def websocket_chat(
         logger.info("WebSocket disconnected")
     except Exception as e:
         logger.error("WebSocket error: %s", e)
-        try:
+        with suppress(Exception):
             await websocket.send_json(WSMessage(type="error", error=str(e)).model_dump())
-        except Exception:
-            pass
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -16,6 +17,20 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
+
+# Known working models on NVIDIA NIM / integrate.api.nvidia.com, best first.
+# Verified against GET /v1/models on 2026-12-05. The 550B A55B id is the real
+# one exposed by the API (the shorter "nvidia/nemotron-3-ultra" returns 404).
+KNOWN_MODELS = [
+    "nvidia/nemotron-3-ultra-550b-a55b",         # Nemotron 3 Ultra 550B A55B - best quality
+    "nvidia/nemotron-3.5-bolt-e4b",              # fast, reliable general model
+    "nvidia/nemotron-3.5-lightning-30b-a3b",     # reasoning (text in reasoning_content)
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "moonshotai/kimi-k3.1-pro",
+    "mistralai/mistral-large-4-1t-a52b",
+    "z-ai/glm-5.3-flash",
+    "google/gemma-3-12b-it",
+]
 
 Role = Literal["system", "user", "assistant"]
 
@@ -68,6 +83,7 @@ class LLMClient:
         max_retries: int = 2,
         max_tokens: int = 512,
         temperature: float = 0.3,
+        enable_fallback: bool = True,
     ) -> None:
         self._endpoint = self._resolve_endpoint(base_url)
         self._api_key = api_key.strip()
@@ -75,6 +91,7 @@ class LLMClient:
         self._timeout = timeout
         self._max_tokens = max_tokens
         self._temperature = temperature
+        self._enable_fallback = enable_fallback
         self._session = self._build_session(max_retries)
         self._async_client: httpx.AsyncClient | None = None
 
@@ -91,7 +108,7 @@ class LLMClient:
         *,
         temperature: float | None = None,
     ) -> str:
-        """Send a chat history and return the assistant text response.
+        """Send a chat history and return the assistant text response with automatic model fallback.
 
         Raises:
             LLMConfigurationError: The client lacks an API key or messages.
@@ -99,49 +116,7 @@ class LLMClient:
                 HTTP error status.
             LLMResponseError: The JSON body does not contain usable content.
         """
-        if not self.is_configured:
-            raise LLMConfigurationError("LLM API key and model must be configured")
-        if not messages:
-            raise LLMConfigurationError("At least one chat message is required")
-
-        body = {
-            "model": self._model,
-            "messages": [{"role": message.role, "content": message.content} for message in messages],
-            "temperature": self._temperature if temperature is None else temperature,
-            "max_tokens": self._max_tokens,
-            "stream": False,
-        }
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-
-        started = time.monotonic()
-        logger.debug("Posting chat completion to %s using model %s", self._endpoint, self._model)
-        try:
-            response = self._session.post(
-                self._endpoint,
-                headers=headers,
-                json=body,
-                timeout=(5.0, self._timeout),
-            )
-        except requests.Timeout as exc:
-            raise LLMRequestError("The LLM request timed out") from exc
-        except requests.RequestException as exc:
-            raise LLMRequestError("The LLM endpoint could not be reached") from exc
-
-        elapsed = time.monotonic() - started
-        if response.status_code >= 400:
-            detail = response.text.strip().replace("\n", " ")[:300]
-            raise LLMRequestError(f"LLM endpoint returned HTTP {response.status_code}: {detail}")
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise LLMResponseError("LLM endpoint returned invalid JSON") from exc
-
-        content = self._extract_content(payload)
-        logger.info("LLM completion received in %.2fs (%d characters)", elapsed, len(content))
-        return content
+        return self.chat_with_fallback(messages, temperature)
 
     def complete(
         self,
@@ -162,6 +137,122 @@ class LLMClient:
             messages.extend(history)
         messages.append(ChatMessage("user", cleaned))
         return self.chat(messages, temperature=temperature)
+
+    def _try_model(self, model: str, messages: list, temperature: float | None, max_tokens: int) -> str | None:
+        """Try a specific model, return content if successful, None if failed."""
+        body = {
+            "model": model,
+            "messages": [{"role": message.role, "content": message.content} for message in messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
+        try:
+            response = self._session.post(
+                self._endpoint,
+                headers=headers,
+                json=body,
+                timeout=(5.0, self._timeout),
+            )
+        except (requests.Timeout, requests.RequestException):
+            return None
+
+        if response.status_code >= 400:
+            return None
+
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+
+        return self._extract_content(payload)
+
+    def auto_detect_model(self, test_prompt: str = "Hello") -> str:
+        """Auto-detect the best available model by testing known models."""
+        test_messages = [ChatMessage("user", test_prompt)]
+        for model in KNOWN_MODELS:
+            logger.info(f"Testing model: {model}")
+            result = self._try_model(model, test_messages, temperature=0.1, max_tokens=10)
+            if result is not None:
+                logger.info(f"Auto-detected working model: {model}")
+                return model
+        logger.warning("No working model found, using default")
+        return self._model
+
+    def chat_with_fallback(self, messages: Sequence[ChatMessage], temperature: float | None = None) -> str:
+        """Chat with automatic model fallback on 404 (model not found) errors."""
+        if not self.is_configured:
+            raise LLMConfigurationError("LLM API key and model must be configured")
+        if not messages:
+            raise LLMConfigurationError("At least one chat message is required")
+
+        temp = self._temperature if temperature is None else temperature
+        max_tok = self._max_tokens
+
+        # Try current model first
+        if self._model:
+            body = {
+                "model": self._model,
+                "messages": [{"role": m.role, "content": m.content} for m in messages],
+                "temperature": temp,
+                "max_tokens": max_tok,
+                "stream": False,
+            }
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if self._api_key:
+                headers["Authorization"] = f"Bearer {self._api_key}"
+
+            try:
+                response = self._session.post(
+                    self._endpoint,
+                    headers=headers,
+                    json=body,
+                    timeout=(5.0, self._timeout),
+                )
+                if response.status_code < 400:
+                    try:
+                        payload = response.json()
+                    except ValueError as exc:
+                        raise LLMResponseError("LLM endpoint returned invalid JSON") from exc
+                    content = self._extract_content(payload)
+                    logger.info(f"LLM completion successful with model {self._model}")
+                    return content
+                # Only fallback on 404 (model not found)
+                if response.status_code != 404:
+                    detail = response.text.strip().replace("\n", " ")[:300]
+                    raise LLMRequestError(f"LLM endpoint returned HTTP {response.status_code}: {detail}")
+            except requests.Timeout as exc:
+                # Re-raise timeout immediately if fallback is disabled
+                if not self._enable_fallback:
+                    raise LLMRequestError("The LLM request timed out") from exc
+                # Otherwise fall through to fallback logic
+            except requests.RequestException as exc:
+                # Re-raise other network errors immediately if fallback is disabled
+                if not self._enable_fallback:
+                    raise LLMRequestError("The LLM endpoint could not be reached") from exc
+                # Otherwise fall through to fallback logic
+
+        # Fallback: try known models (only on 404 and if fallback enabled)
+        if self._enable_fallback:
+            logger.warning(f"Model {self._model} not found (404), trying fallback models...")
+            for model in KNOWN_MODELS:
+                if model == self._model:
+                    continue
+                logger.info(f"Trying fallback model: {model}")
+                result = self._try_model(model, list(messages), temperature=temp, max_tokens=max_tok)
+                if result is not None:
+                    logger.info(f"Fallback successful with model: {model}")
+                    self._model = model  # Update to working model for future calls
+                    return result
+
+            raise LLMRequestError("All known models failed. Check API key and connectivity.")
+        else:
+            # Fallback disabled, raise original 404 error
+            raise LLMRequestError(f"LLM endpoint returned HTTP 404: Model '{self._model}' not found")
 
     # ==================== ASYNC STREAMING METHODS ====================
 
@@ -326,10 +417,8 @@ class LLMClient:
                     loop.create_task(self._async_client.aclose())
             except RuntimeError:
                 # No running loop or loop is closed, try to close directly
-                try:
+                with contextlib.suppress(RuntimeError):
                     asyncio.run(self._async_client.aclose())
-                except RuntimeError:
-                    pass  # Ignore if loop is closed
             self._async_client = None
 
     async def aclose(self) -> None:
@@ -397,9 +486,16 @@ class LLMClient:
             raise LLMResponseError("LLM response does not contain choices")
         first = choices[0]
         message = first.get("message") if isinstance(first, Mapping) else None
-        content = message.get("content") if isinstance(message, Mapping) else None
+        if not isinstance(message, Mapping):
+            raise LLMResponseError("LLM response does not contain assistant content")
+        content = message.get("content")
         if isinstance(content, str) and content.strip():
             return content.strip()
+        # Reasoning models (e.g. Nemotron 3.5 Lightning) return content=null and
+        # place the generated text in reasoning_content instead.
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning.strip()
         if isinstance(content, list):
             fragments = [
                 item["text"]

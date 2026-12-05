@@ -5,10 +5,10 @@ REM =====================================================================
 
 setlocal enabledelayedexpansion
 
-echo ╔══════════════════════════════════════════════════════════════╗
-echo ║          ASISTENTE_AI - Instalador Plug-and-Play              ║
-echo ║                  v0.2.0 - Jarvis Next-Gen                      ║
-echo ╚══════════════════════════════════════════════════════════════╝
+echo +==============================================================+
+echo ^|          ASISTENTE_AI - Instalador Plug-and-Play              ^|
+echo ^|                  v0.2.0 - Jarvis Next-Gen                      ^|
+echo +==============================================================+
 echo.
 
 REM ---------------------------------------------------------------------
@@ -107,7 +107,7 @@ if %NODE_AVAILABLE%==1 (
     echo [INFO] Ejecutando build...
     npm run build >nul 2>&1
     if errorlevel 1 (
-        echo [WARN] Build frontend fallo (revisa con 'npm run build')
+        echo [WARN] Build frontend fallo ^(revisa con 'npm run build'^)
     ) else (
         echo [OK] Frontend compilado en ui/web/frontend/dist
     )
@@ -131,19 +131,19 @@ REM ---------------------------------------------------------------------
 REM SUCCESS
 REM ---------------------------------------------------------------------
 echo.
-echo ╔══════════════════════════════════════════════════════════════╗
-echo ║                    INSTALACION COMPLETA                       ║
-echo ╚══════════════════════════════════════════════════════════════╝
+echo +==============================================================+
+echo ^|                    INSTALACION COMPLETA                       ^|
+echo +==============================================================+
 echo.
-echo PRÓXIMOS PASOS:
+echo PROXIMOS PASOS:
 echo   1. Edita .env y agrega tu LLM_API_KEY de NVIDIA NIM
 echo   2. (Opcional) Descarga hey_jarvis.ppn de Picovoice Console
 echo   3. Ejecuta: .venv\Scripts\python.exe main.py --mode gui
 echo.
-echo COMANDOS ÚTILES:
+echo COMANDOS UTILES:
 echo   CLI:        .venv\Scripts\python.exe main.py
 echo   Voice:      .venv\Scripts\python.exe main.py --mode voice
 echo   Web API:    .venv\Scripts\python.exe -m uvicorn ui.web.main:app --reload
-echo   Frontend:   cd ui/web/frontend && npm run dev
+echo   Frontend:   cd ui/web/frontend ^&^& npm run dev
 echo.
 pause

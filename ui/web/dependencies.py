@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from core.memory import ConversationStore
 from main import Assistant
+
+from core.memory import ConversationStore
 
 
 def get_assistant() -> Assistant:

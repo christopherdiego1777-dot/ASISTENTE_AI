@@ -1,0 +1,17 @@
+# Line-ending policy.
+#
+# cmd.exe cannot reliably parse .bat files that use LF-only line endings, so the
+# Windows launchers are stored byte-for-byte (-text disables all conversion).
+# This guarantees that clones AND "Download ZIP" both deliver CRLF scripts.
+*.bat   -text
+*.cmd   -text
+
+# Everything else is normalized to LF.
+*.ps1   text eol=crlf
+*.sh    text eol=lf
+*.py    text eol=lf
+*.toml  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf

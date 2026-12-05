@@ -122,16 +122,6 @@ class WorkflowStateStore:
         self._local = threading.local()
         self._init_db()
 
-    def _get_connection(self):
-        """Get a new database connection with WAL mode."""
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        # Enable WAL mode for better concurrency
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
 
     @contextmanager
     def _get_connection(self):
@@ -223,32 +213,10 @@ class WorkflowStateStore:
             """, (run_id, workflow_name, json.dumps(inputs or {}), "manual", "{}"))
         return run_id
 
-    def get_run(self, run_id: str):
-        """Get workflow run by ID."""
-        with self._get_connection() as conn:
-            row = conn.execute("SELECT * FROM workflow_runs WHERE id = ?", (run_id,)).fetchone()
-            if row is None:
-                return None
-            run = dict(row)
-            # Parse JSON fields
-            if run.get("variables"):
-                run["variables"] = json.loads(run["variables"])
-            else:
-                run["variables"] = {}
-            if run.get("completed_steps"):
-                run["completed_steps"] = json.loads(run["completed_steps"])
-            else:
-                run["completed_steps"] = []
-            if run.get("failed_steps"):
-                run["failed_steps"] = json.loads(run["failed_steps"])
-            else:
-                run["failed_steps"] = []
-            return _RunProxy(run)
 
     def update_run_status(self, run_id: str, status: str) -> None:
         """Update workflow run status."""
         with self._get_connection() as conn:
-            now = datetime.now().isoformat()
             if status == "running":
                 conn.execute(
                     "UPDATE workflow_runs SET status = ?, updated_at = ?, started_at = ? WHERE id = ?",
@@ -325,45 +293,8 @@ class WorkflowStateStore:
                 run["failed_steps"] = []
             return _RunProxy(run)
 
-    def list_runs(self, workflow_name: str = None, status: str = None, limit: int = 100, offset: int = 0) -> list:
-        """List workflow runs with optional filters."""
-        query = "SELECT * FROM workflow_runs WHERE 1=1"
-        params = []
-        
-        if workflow_name:
-            query += " AND workflow_name = ?"
-            params.append(workflow_name)
-        
-        if status:
-            query += " AND status = ?"
-            params.append(status)
-        
-        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-        
-        with self._get_connection() as conn:
-            rows = conn.execute(query, params).fetchall()
-            return [dict(row) for row in rows]
 
-    def delete_run(self, run_id: str) -> bool:
-        """Delete a workflow run and all associated data."""
-        with self._get_connection() as conn:
-            conn.execute("DELETE FROM step_executions WHERE run_id = ?", (run_id,))
-            conn.execute("DELETE FROM checkpoints WHERE run_id = ?", (run_id,))
-            cursor = conn.execute("DELETE FROM workflow_runs WHERE id = ?", (run_id,))
-            return cursor.rowcount > 0
 
-    def cleanup_old_runs(self, days: int = 30) -> int:
-        """Delete runs older than specified days."""
-        cutoff = datetime.now() - timedelta(days=days)
-        cutoff_str = cutoff.isoformat()
-        
-        with self._get_connection() as conn:
-            cursor = conn.execute(
-                "DELETE FROM workflow_runs WHERE status IN ('completed', 'failed', 'cancelled') AND completed_at < ?",
-                (cutoff.isoformat(),)
-            )
-            return cursor.rowcount
 
     # Step execution methods
     def save_step_execution(
@@ -386,7 +317,7 @@ class WorkflowStateStore:
                 (id, run_id, step_id, step_type, status, input_data, output_data, error, started_at, retry_count)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                f"step_{uuid4().hex[:12]}",
+                execution_id,
                 run_id, step_id, step_type, status,
                 json.dumps(input_data) if input_data else "{}",
                 json.dumps(output_data) if output_data else "{}",
@@ -394,63 +325,7 @@ class WorkflowStateStore:
                 datetime.now().isoformat(),
                 retry_count
             ))
-        return f"step_{uuid4().hex[:12]}"
-
-    def get_step_executions(self, run_id: str) -> list:
-        """Get all step executions for a run."""
-        with self._get_connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM step_executions WHERE run_id = ? ORDER BY started_at",
-                (run_id,)
-            ).fetchall()
-            return [_RunProxy(dict(row)) for row in rows]
-
-    def get_step_execution(self, run_id: str, step_id: str):
-        """Get specific step execution."""
-        with self._get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM step_executions WHERE run_id = ? AND step_id = ?",
-                (run_id, step_id)
-            ).fetchone()
-            if row is None:
-                return None
-            return _RunProxy(dict(row))
-
-    def update_step_retry(self, run_id: str, step_id: str, retry_count: int) -> None:
-        """Update step retry count."""
-        with self._get_connection() as conn:
-            conn.execute(
-                "UPDATE step_executions SET retry_count = ?, status = 'retrying' WHERE run_id = ? AND step_id = ?",
-                (retry_count, run_id, step_id)
-            )
-
-    def get_step_execution(self, run_id: str, step_id: str):
-        """Get specific step execution."""
-        with self._get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM step_executions WHERE run_id = ? AND step_id = ?",
-                (run_id, step_id)
-            ).fetchone()
-            if row is None:
-                return None
-            return _RunProxy(dict(row))
-
-    def get_step_executions(self, run_id: str) -> list:
-        """Get all step executions for a run."""
-        with self._get_connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM step_executions WHERE run_id = ? ORDER BY started_at",
-                (run_id,)
-            ).fetchall()
-            return [_RunProxy(dict(row)) for row in rows]
-
-    def update_step_retry(self, run_id: str, step_id: str, retry_count: int) -> None:
-        """Update step retry count."""
-        with self._get_connection() as conn:
-            conn.execute(
-                "UPDATE step_executions SET retry_count = ?, status = 'retrying' WHERE run_id = ? AND step_id = ?",
-                (retry_count, run_id, step_id)
-            )
+        return execution_id
 
     def get_step_execution(self, run_id: str, step_id: str):
         """Get specific step execution."""
@@ -496,12 +371,12 @@ class WorkflowStateStore:
                 INSERT INTO checkpoints (id, run_id, step_id, variables, completed_steps)
                 VALUES (?, ?, ?, ?, ?)
             """, (
-                f"chk_{uuid4().hex[:12]}",
+                checkpoint_id,
                 run_id, step_id,
                 json.dumps(variables),
                 json.dumps(completed_steps),
             ))
-        return f"chk_{uuid4().hex[:12]}"
+        return checkpoint_id
 
     def get_latest_checkpoint(self, run_id: str):
         """Get the latest checkpoint for a run."""
@@ -524,49 +399,8 @@ class WorkflowStateStore:
                 checkpoint["completed_steps"] = []
             return _RunProxy(checkpoint)
 
-    def get_checkpoints(self, run_id: str) -> list:
-        """Get all checkpoints for a run."""
-        with self._get_connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM checkpoints WHERE run_id = ? ORDER BY created_at",
-                (run_id,)
-            ).fetchall()
-            return [_RunProxy(dict(row)) for row in rows]
 
-    def resume_from_checkpoint(self, run_id: str):
-        """Resume workflow from latest checkpoint."""
-        checkpoint = self.get_latest_checkpoint(run_id)
-        if not checkpoint:
-            return None
-        
-        # Checkpoint variables are already parsed by get_latest_checkpoint
-        variables = checkpoint.variables if isinstance(checkpoint.variables, dict) else json.loads(checkpoint.variables)
-        completed_steps = checkpoint.completed_steps if isinstance(checkpoint.completed_steps, list) else json.loads(checkpoint.completed_steps)
-        
-        with self._get_connection() as conn:
-            conn.execute("""
-                UPDATE workflow_runs 
-                SET variables = ?, current_step = ?, completed_steps = ?, status = 'running', updated_at = ?
-                WHERE id = ?
-            """, (
-                json.dumps(variables),
-                f"step{len(completed_steps) + 1}",
-                json.dumps(completed_steps),
-                datetime.now().isoformat(),
-                run_id
-            ))
-        
-        run = self.get_run(run_id)
-        return run
 
-    def get_checkpoints(self, run_id: str) -> list:
-        """Get all checkpoints for a run."""
-        with self._get_connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM checkpoints WHERE run_id = ? ORDER BY created_at",
-                (run_id,)
-            ).fetchall()
-            return [_RunProxy(dict(row)) for row in rows]
 
     def resume_from_checkpoint(self, run_id: str):
         """Resume workflow from latest checkpoint."""

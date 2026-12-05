@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from main import Assistant
 from pydantic import BaseModel, Field
 
 from core.memory import ConversationStore
-from main import Assistant
-
 
 # Test app without lifespan
 test_app = FastAPI(title="ASISTENTE_AI Test API")

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 from typing import Any
-from datetime import datetime
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -184,7 +184,7 @@ class WorkflowDefinition(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def validate_dependencies(self) -> "WorkflowDefinition":
+    def validate_dependencies(self) -> WorkflowDefinition:
         step_ids = {step.id for step in self.steps}
         for step in self.steps:
             for dep in step.depends_on:

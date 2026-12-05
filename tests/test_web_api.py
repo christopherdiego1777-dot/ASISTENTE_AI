@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-
-from ui.web.test_app import test_app, set_test_assistant, set_test_store
-from core.memory import ConversationStore
 from main import Assistant
+from ui.web.test_app import set_test_assistant, set_test_store, test_app
+
+from core.memory import ConversationStore
 
 
 class TestWebAPI:

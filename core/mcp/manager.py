@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
-from .client import MCPClient
 from .adapter import adapt_tools
+from .client import MCPClient
 
 logger = logging.getLogger(__name__)
 

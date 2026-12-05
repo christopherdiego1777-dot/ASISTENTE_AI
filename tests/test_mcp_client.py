@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -16,7 +14,7 @@ class MockAsyncIterator:
         self._items = items
         self._index = 0
 
-    def __aiter__(self) -> "MockAsyncIterator":
+    def __aiter__(self) -> MockAsyncIterator:
         return self
 
     async def __anext__(self) -> bytes:
@@ -72,10 +70,7 @@ class TestMCPClient:
     def client(self, mock_responses_initialize):
         """Create MCP client with test reader."""
         from core.mcp.client import MCPClient
-        test_reader = create_test_reader(mock_responses_initialize)
         client = MCPClient(command=["python", "-m", "mcp_server"])
-        # Store test reader for connect
-        client._test_reader_for_test = create_test_reader(mock_responses_initialize)
         yield client
 
     @pytest.mark.asyncio
@@ -192,8 +187,8 @@ class TestMCPManager:
     @pytest.mark.asyncio
     async def test_connect_all(self):
         """Connect to all configured servers."""
-        from core.mcp.manager import MCPManager
         from core.mcp.client import MCPClient
+        from core.mcp.manager import MCPManager
 
         manager = MCPManager()
 

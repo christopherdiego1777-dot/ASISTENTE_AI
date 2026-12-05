@@ -3,25 +3,12 @@
 from __future__ import annotations
 
 from collections import ChainMap
-from typing import Any
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, ClassVar
+from typing import Any, ClassVar
 
-from jinja2 import BaseLoader, Undefined, StrictUndefined
+from jinja2 import BaseLoader, StrictUndefined, Undefined, exceptions
 from jinja2.sandbox import SandboxedEnvironment
-from jinja2 import exceptions
-
-
-@dataclass
-class SecretValue:
-    """Wrapper for secret values that masks them in logs."""
-    value: str
-    
-    def __repr__(self) -> str:
-        return "SecretValue(***)"
-    
-    def __str__(self) -> str:
-        return "***"
 
 
 class _GlobalScope:
@@ -71,19 +58,24 @@ class VariableContext:
     Variable context with scoped variable storage and Jinja2 templating.
     
     Supports multiple scopes:
-    - global: shared across all workflows (singleton)
+    - global: shared across all workflows (singleton, opt-in via global_scope=_GlobalScope.get_instance())
     - workflow: workflow-level variables
     - step: step-specific variables
     - loop: loop iteration variables
     
     Provides Jinja2 templating with sandboxed environment.
+    
+    By default, creates an isolated context with no shared global scope.
+    To use the shared global scope, explicitly pass global_scope=_GlobalScope.get_instance().
     """
     
-    def __init__(self, strict_mode: bool = False):
+    def __init__(self, strict_mode: bool = False, global_scope: dict[str, Any] | None = None):
         # Scope layers: global -> workflow -> step -> loop
-        self._scopes: list[dict[str, Any]] = [_GlobalScope.get_instance()]  # global scope at index 0
+        # Default to isolated empty dict instead of shared singleton for test isolation
+        global_scope_dict = global_scope if global_scope is not None else {}
+        self._scopes: list[dict[str, Any]] = [global_scope_dict]  # global scope at index 0
         self._scope_names: list[str] = ["global"]  # track scope names
-        self._strict_mode = False
+        self._strict_mode = strict_mode
         self._custom_filters: dict[str, Callable] = {}
         self._secret_keys: set[str] = set()
         self._circular_detection: set[str] = set()
@@ -133,9 +125,6 @@ class VariableContext:
             return True
         return False
 
-    def set_global(self, key: str, value: Any) -> None:
-        """Set variable in global scope (shared across all contexts)."""
-        _GlobalScope.set(key, value)
 
     def set_secret(self, key: str, value: str) -> None:
         """Set a secret value (masked in logs)."""
@@ -196,116 +185,6 @@ class VariableContext:
             self._scope_names.append(list(scope_map.keys())[len(self._scopes) - 1])
         return idx
 
-    def add_filter(self, name: str, func: Callable) -> None:
-        """Add custom Jinja2 filter."""
-        self._env.filters[name] = func
-
-    def set_strict_mode(self, strict: bool) -> None:
-        """Enable/disable strict mode (raise on undefined variables)."""
-        self._strict_mode = strict
-        self._env.undefined = StrictUndefined if strict else Undefined
-
-    def render(self, template: str, additional_context: dict | None = None) -> str:
-        """Render Jinja2 template with current context."""
-        context = self._build_context(additional_context)
-        try:
-            template_obj = self._env.from_string(template)
-            return template_obj.render(**context)
-        except exceptions.TemplateError as e:
-            raise ValueError(f"Template error: {e}")
-
-    def render_dict(self, data: Any, additional_context: dict | None = None) -> Any:
-        """Recursively render all string values in a dict as templates (secrets masked)."""
-        if isinstance(data, dict):
-            return {k: self.render_dict(v) for k, v in data.items()}
-        elif isinstance(data, list):
-            return [self.render_dict(item) for item in data]
-        elif isinstance(data, str):
-            return self.render(data)
-        elif isinstance(data, SecretValue):
-            # Unwrap secret values when resolving dicts
-            return data.value
-        return data
-
-    def resolve_dict(self, data: dict, additional_context: dict | None = None) -> dict:
-        """Resolve all template strings in a dict (secrets unwrapped for step configs)."""
-        # For resolve_dict, we want to unwrap secrets for step configurations
-        # Build context with secrets unwrapped
-        context = self._build_context(additional_context, unwrap_secrets=True)
-        result = {}
-        for k, v in data.items():
-            if isinstance(v, str):
-                # Render template with secrets unwrapped
-                try:
-                    template_obj = self._env.from_string(v)
-                    result[k] = template_obj.render(**context)
-                except exceptions.TemplateError as e:
-                    raise ValueError(f"Template error in '{k}': {e}")
-            elif isinstance(v, dict):
-                result[k] = self.resolve_dict(v, additional_context)
-            elif isinstance(v, list):
-                result[k] = [self.resolve_dict(item, additional_context) if isinstance(item, dict) else 
-                              (self._render_template(item, context) if isinstance(item, str) else item) 
-                              for item in v]
-            else:
-                result[k] = v
-        return result
-    
-    def _render_template(self, template: str, context: dict) -> str:
-        """Render a single template with the given context."""
-        try:
-            template_obj = self._env.from_string(template)
-            return template_obj.render(**context)
-        except exceptions.TemplateError as e:
-            raise ValueError(f"Template error: {e}")
-
-    def _build_context(self, additional_context: dict | None = None, unwrap_secrets: bool = False) -> dict:
-        """Build combined context from all scopes."""
-        # ChainMap searches from first to last, so order matters: workflow > step > loop
-        combined = {}
-        for scope in self._scopes:
-            for k, v in scope.items():
-                if isinstance(v, SecretValue):
-                    combined[k] = v.value if unwrap_secrets else v
-                else:
-                    combined[k] = v
-        
-        # Add special namespaces - workflow scope should be searched FIRST
-        # self._scopes[1:] = [workflow, step, loop] - search workflow first
-        context = {
-            "variables": ChainMap(*self._scopes[1:]),  # workflow > step > loop
-            "steps": StepOutputProxy(self),
-            "env": EnvProxy(),
-        }
-        # Add all variables at top level for convenience
-        context.update(combined)
-        
-        if additional_context:
-            context.update(additional_context)
-        return context
-
-    def set_step_output(self, step_id: str, output: Any) -> None:
-        """Store step output for template access."""
-        # Store in step scope
-        step_scope_idx = self._get_scope_index("step")
-        step_key = f"step_output_{step_id}"
-        self._scopes[step_scope_idx][step_key] = output
-
-    def get_step_output(self, step_id: str) -> Any:
-        """Get step output."""
-        step_scope_idx = self._get_scope_index("step")
-        step_key = f"step_output_{step_id}"
-        return self._scopes[step_scope_idx].get(step_key)
-
-    def add_filter(self, name: str, func: Callable) -> None:
-        """Add custom Jinja2 filter."""
-        self._env.filters[name] = func
-
-    def set_strict_mode(self, strict: bool) -> None:
-        """Enable/disable strict mode."""
-        self._strict_mode = strict
-        self._env.undefined = StrictUndefined if strict else Undefined
-
     def render(self, template: str, additional_context: dict | None = None) -> str:
         """Render Jinja2 template with current context (secrets masked by default)."""
         # Check for circular references in variable dependency graph
@@ -321,7 +200,7 @@ class VariableContext:
             context = self._build_context(additional_context, unwrap_secrets=False)
             return self._render_with_circular_check(template, context, set())
         except exceptions.TemplateError as e:
-            raise ValueError(f"Template error: {e}")
+            raise ValueError(f"Template error: {e}") from e
         finally:
             self._circular_detection.discard(template)
     
@@ -384,7 +263,7 @@ class VariableContext:
             template_obj = self._env.from_string(template)
             return template_obj.render(**context)
         except exceptions.TemplateError as e:
-            raise ValueError(f"Template error: {e}")
+            raise ValueError(f"Template error: {e}") from e
         finally:
             visited.discard(context_key)
 
@@ -414,7 +293,7 @@ class VariableContext:
                     template_obj = self._env.from_string(v)
                     result[k] = template_obj.render(**context)
                 except exceptions.TemplateError as e:
-                    raise ValueError(f"Template error in '{k}': {e}")
+                    raise ValueError(f"Template error in '{k}': {e}") from e
             elif isinstance(v, dict):
                 result[k] = self.resolve_dict(v, additional_context)
             elif isinstance(v, list):
@@ -431,7 +310,7 @@ class VariableContext:
             template_obj = self._env.from_string(template)
             return template_obj.render(**context)
         except exceptions.TemplateError as e:
-            raise ValueError(f"Template error: {e}")
+            raise ValueError(f"Template error: {e}") from e
 
     def _build_context(self, additional_context: dict | None = None, unwrap_secrets: bool = False) -> dict:
         """Build combined context from all scopes."""
@@ -483,7 +362,7 @@ class VariableContext:
     def __repr__(self) -> str:
         # Mask secrets in representation
         items = []
-        for i, (scope_dict, name) in enumerate(zip(self._scopes, self._scope_names)):
+        for _i, (scope_dict, name) in enumerate(zip(self._scopes, self._scope_names, strict=False)):
             masked = {}
             for k, v in scope_dict.items():
                 if isinstance(v, SecretValue):
@@ -568,9 +447,5 @@ class EnvProxy:
 
 
 # Re-export for convenience
-from jinja2 import BaseLoader, Undefined, StrictUndefined
-from jinja2.sandbox import SandboxedEnvironment
-from jinja2.exceptions import TemplateError
 
 # Import exceptions
-from jinja2 import exceptions

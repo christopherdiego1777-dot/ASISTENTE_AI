@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
 import tempfile
 from pathlib import Path
-from datetime import datetime, timedelta
 
-from core.workflow.state_store import WorkflowStateStore, WorkflowRun, StepExecution
+import pytest
+
+from core.workflow.state_store import WorkflowStateStore
 
 
 class TestStateStoreBasic:
@@ -376,7 +376,6 @@ class TestStateStoreConcurrency:
             store = WorkflowStateStore(db_path)
             
             import threading
-            import time
             
             def create_run(i):
                 return store.create_run(f"workflow_{i}", {"index": i})
@@ -397,7 +396,7 @@ class TestStateStoreConcurrency:
         with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
             db_path = Path(f.name)
         try:
-            store = WorkflowStateStore(db_path)
+            WorkflowStateStore(db_path)
             # Check WAL mode is enabled
             # This would be verified by checking PRAGMA journal_mode
             pass  # Implementation detail

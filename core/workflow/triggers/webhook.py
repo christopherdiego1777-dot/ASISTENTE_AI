@@ -6,10 +6,7 @@ import hashlib
 import hmac
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
 from uuid import uuid4
-
-from .base import BaseTrigger, TriggerType
 
 
 @dataclass
@@ -100,7 +97,7 @@ class WebhookTrigger:
         try:
             return json.loads(payload.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            raise ValueError(f"Invalid webhook payload: {e}")
+            raise ValueError(f"Invalid webhook payload: {e}") from e
     
     def matches_event(self, event_type: str, event_data: dict = None) -> bool:
         """Webhook triggers don't match events - they're HTTP-based."""
@@ -137,4 +134,3 @@ class WebhookTrigger:
         self.updated_at = datetime.now()
 
 
-from uuid import uuid4

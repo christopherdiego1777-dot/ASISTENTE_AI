@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -105,10 +105,8 @@ class MCPClient:
         """Cleanly disconnect from MCP server."""
         if self._reader_task:
             self._reader_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._reader_task
-            except asyncio.CancelledError:
-                pass
 
         if self._process:
             self._process.terminate()
@@ -118,7 +116,7 @@ class MCPClient:
         self._initialized = False
         logger.info("MCP client disconnected")
 
-    async def __aenter__(self) -> "MCPClient":
+    async def __aenter__(self) -> MCPClient:
         await self.connect()
         return self
 
@@ -150,9 +148,9 @@ class MCPClient:
                     message = json.loads(line)
                     return message
             except StopAsyncIteration:
-                raise MCPError("No more test responses")
+                raise MCPError("No more test responses") from None
             except json.JSONDecodeError:
-                raise MCPError("Invalid JSON in test response")
+                raise MCPError("Invalid JSON in test response") from None
 
         future: asyncio.Future = asyncio.get_event_loop().create_future()
         self._pending[request_id] = future
@@ -163,7 +161,7 @@ class MCPClient:
             return await asyncio.wait_for(future, timeout=30.0)
         except asyncio.TimeoutError:
             self._pending.pop(request_id, None)
-            raise MCPError(f"Request timeout: {method}")
+            raise MCPError(f"Request timeout: {method}") from None
 
     async def _send_notification(self, method: str, params: dict) -> None:
         """Send JSON-RPC notification (no response expected)."""

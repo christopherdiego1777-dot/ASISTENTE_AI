@@ -92,4 +92,3 @@ class CronTrigger:
         self.updated_at = datetime.now()
 
 
-from uuid import uuid4

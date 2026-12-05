@@ -2,27 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
 import pytest
-from pydantic import ValidationError
+
+from core.workflow.parser import WorkflowParser
 
 # These imports will fail initially (RED phase)
 from core.workflow.schema import (
-    WorkflowDefinition,
-    WorkflowTrigger,
-    WorkflowVariable,
-    WorkflowStep,
     StepType,
     TriggerType,
-    RetryPolicy,
-    FallbackConfig,
-    CompensationConfig,
-    WorkflowRun,
-    StepExecution,
-    WorkflowResult,
-    StepResult,
+    WorkflowDefinition,
+    WorkflowStep,
 )
-from core.workflow.parser import WorkflowParser
 
 # Minimal valid workflow YAML
 MINIMAL_WORKFLOW_YAML = """

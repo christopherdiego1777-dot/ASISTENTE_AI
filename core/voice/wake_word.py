@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 import pvporcupine
 import pyaudio
@@ -26,7 +26,7 @@ class PorcupineWakeWord:
         self,
         *,
         keyword_paths: list[str],
-        sensitivities: Optional[list[float]] = None,
+        sensitivities: list[float] | None = None,
         access_key: str,
     ) -> None:
         if not access_key:
@@ -67,7 +67,7 @@ class PorcupineWakeWord:
             self._handle.delete()
             self._handle = None
 
-    def __enter__(self) -> "PorcupineWakeWord":
+    def __enter__(self) -> PorcupineWakeWord:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -90,10 +90,10 @@ class WakeWordDetector:
         self,
         *,
         keyword_paths: list[str],
-        sensitivities: Optional[list[float]] = None,
+        sensitivities: list[float] | None = None,
         access_key: str,
-        on_detected: Optional[Callable[[], None]] = None,
-        input_device_index: Optional[int] = None,
+        on_detected: Callable[[], None] | None = None,
+        input_device_index: int | None = None,
     ) -> None:
         if not access_key:
             raise ValueError("Porcupine access_key is required. Get one free at console.picovoice.ai")
@@ -104,11 +104,11 @@ class WakeWordDetector:
         self._on_detected = on_detected
         self._input_device_index = input_device_index
 
-        self._porcupine: Optional[PorcupineWakeWord] = None
-        self._audio: Optional[pyaudio.PyAudio] = None
-        self._stream: Optional[pyaudio.Stream] = None
+        self._porcupine: PorcupineWakeWord | None = None
+        self._audio: pyaudio.PyAudio | None = None
+        self._stream: pyaudio.Stream | None = None
         self._running = False
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         """Start listening for wake word (non-blocking)."""
@@ -178,7 +178,7 @@ class WakeWordDetector:
             if self._on_detected:
                 self._on_detected()
 
-    def __enter__(self) -> "WakeWordDetector":
+    def __enter__(self) -> WakeWordDetector:
         self.start()
         return self
 

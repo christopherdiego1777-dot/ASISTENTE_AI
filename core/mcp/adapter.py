@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugins.base_plugin import BasePlugin, PluginResult
 
+if TYPE_CHECKING:
+    from .client import MCPClient
 
-def create_mcp_tool_plugin(tool_name: str, tool_desc: str, tool_params: dict, tool_required: list, client: "MCPClient") -> type:
+
+def create_mcp_tool_plugin(tool_name: str, tool_desc: str, tool_params: dict, tool_required: list, client: MCPClient) -> type:
     """Dynamically create a plugin class for an MCP tool."""
     
     class MCPToolPlugin(BasePlugin):
@@ -59,7 +62,7 @@ def create_mcp_tool_plugin(tool_name: str, tool_desc: str, tool_params: dict, to
     return MCPToolPlugin
 
 
-def adapt_tool(tool: dict, client: "MCPClient") -> BasePlugin:
+def adapt_tool(tool: dict, client: MCPClient) -> BasePlugin:
     """Create a plugin adapter for a single MCP tool."""
     plugin_class = create_mcp_tool_plugin(
         tool["name"],
@@ -71,7 +74,7 @@ def adapt_tool(tool: dict, client: "MCPClient") -> BasePlugin:
     return plugin_class()
 
 
-def adapt_tools(tools: list[dict], client: "MCPClient") -> list[BasePlugin]:
+def adapt_tools(tools: list[dict], client: MCPClient) -> list[BasePlugin]:
     """Adapt multiple MCP tools to plugins."""
     return [adapt_tool(t, client) for t in tools]
 

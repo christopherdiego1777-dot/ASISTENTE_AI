@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any
 import re
+from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
+from pydantic import BaseModel, Field
+from pydantic import ValidationError as PydanticValidationError
 
-from .schema import WorkflowDefinition, WorkflowStep, WorkflowTrigger, WorkflowVariable
+from .schema import WorkflowDefinition
 
 
 class WorkflowParseError(Exception):
@@ -35,7 +35,7 @@ class WorkflowParser:
         try:
             data = yaml.safe_load(yaml_content)
         except yaml.YAMLError as e:
-            raise WorkflowParseError(f"Invalid YAML: {e}")
+            raise WorkflowParseError(f"Invalid YAML: {e}") from e
 
         if not isinstance(data, dict):
             raise WorkflowParseError("Workflow YAML must be a mapping")
@@ -52,9 +52,9 @@ class WorkflowParser:
             workflow = WorkflowDefinition(**data)
             return workflow
         except PydanticValidationError as e:
-            raise WorkflowParseError(f"Schema validation failed: {e}")
+            raise WorkflowParseError(f"Schema validation failed: {e}") from e
         except Exception as e:
-            raise WorkflowParseError(f"Schema validation failed: {e}")
+            raise WorkflowParseError(f"Schema validation failed: {e}") from e
 
     def parse_file(self, path: Path) -> WorkflowDefinition:
         """Parse YAML file and validate against schema."""
@@ -120,7 +120,7 @@ class WorkflowParser:
     def _check_variable_references(self, config: dict, var_names: set, step_id: str, result: ValidationResult) -> None:
         """Check for undefined variable references in config."""
         if isinstance(config, dict):
-            for key, value in config.items():
+            for _key, value in config.items():
                 if isinstance(value, str):
                     # Check for {{ variables.var }} patterns
                     var_refs = re.findall(r'\{\{\s*variables\.(\w+)\s*\}\}', value)
@@ -129,7 +129,7 @@ class WorkflowParser:
                             result.warnings.append(f"Step '{step_id}' references undefined variable '{var_name}'")
                     # Check for {{ steps.step.output }} patterns
                     step_refs = re.findall(r'\{\{\s*steps\.(\w+)\.output\s*\}\}', value)
-                    for step_name in step_refs:
+                    for _step_name in step_refs:
                         pass  # Valid reference, will be validated at runtime
                 elif isinstance(value, dict):
                     self._check_variable_references(value, var_names, step_id, result)

@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
-import pytest
 import tempfile
 from pathlib import Path
-from datetime import datetime
-from unittest.mock import Mock, AsyncMock, patch, MagicMock
+
+import pytest
 
 from core.workflow import (
-    WorkflowDefinition,
-    WorkflowStep,
-    WorkflowVariable,
-    StepType,
-    TriggerType,
-    RetryPolicy,
     FallbackConfig,
-    CompensationConfig,
+    StepType,
+    WorkflowDefinition,
     WorkflowExecutor,
     WorkflowStateStore,
-    VariableContext,
+    WorkflowStep,
+    WorkflowVariable,
 )
 
 
@@ -108,7 +103,12 @@ class TestWorkflowExecutorBasic:
 
     @pytest.mark.asyncio
     async def test_execute_multiple_steps(self, executor):
-        """Execute workflow with multiple sequential steps."""
+        """Execute workflow with multiple sequential steps.
+
+        ``step2`` consumes ``var1`` produced by ``step1``, so it must declare the
+        dependency explicitly. Independent steps are intentionally grouped into
+        the same parallel stage by the executor.
+        """
         workflow = WorkflowDefinition(
             name="multi_step_workflow",
             steps=[
@@ -121,6 +121,7 @@ class TestWorkflowExecutorBasic:
                     id="step2",
                     type=StepType.SET_VARIABLE,
                     config={"name": "var2", "value": "{{ variables.var1 }}_modified"},
+                    depends_on=["step1"],
                 ),
             ],
         )
