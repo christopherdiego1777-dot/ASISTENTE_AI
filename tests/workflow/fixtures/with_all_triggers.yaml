@@ -1,0 +1,22 @@
+version: "1.0"
+name: "all_triggers"
+triggers:
+  - type: "cron"
+    config:
+      expression: "0 * * * *"
+      timezone: "America/New_York"
+  - type: "file_watch"
+    config:
+      paths: ["/tmp/input", "/data/watch"]
+      events: ["created", "modified", "deleted"]
+  - type: "webhook"
+    config:
+      path: "/webhook/trigger"
+      secret: "secret123"
+  - type: "manual"
+steps:
+  - id: step1
+    type: "set_variable"
+    config:
+      name: "test"
+      value: "triggered"

@@ -1,0 +1,16 @@
+version: "1.0"
+name: "with_steps"
+steps:
+  - id: step1
+    name: "First step"
+    type: "set_variable"
+    config:
+      name: "x"
+      value: "10"
+  - id: step2
+    name: "Second step"
+    type: "set_variable"
+    depends_on: ["step1"]
+    config:
+      name: "y"
+      value: "{{ steps.step1.output }}"

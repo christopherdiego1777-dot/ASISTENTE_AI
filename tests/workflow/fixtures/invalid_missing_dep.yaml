@@ -1,0 +1,9 @@
+version: "1.0"
+name: "missing_dep"
+steps:
+  - id: step1
+    type: "set_variable"
+    depends_on: ["nonexistent"]
+    config:
+      name: "x"
+      value: "1"

@@ -1,0 +1,7 @@
+version: "1.0"
+name: "missing_field"
+steps:
+  - id: step1
+    type: "set_variable"
+    config:
+      value: "1"

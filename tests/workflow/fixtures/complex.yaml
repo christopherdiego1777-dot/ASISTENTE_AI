@@ -1,0 +1,92 @@
+version: "1.0"
+name: "complex_workflow"
+description: "Complex workflow with multiple steps, conditionals, and loops"
+
+variables:
+  - name: "environment"
+    type: "string"
+    default: "production"
+  - name: "api_endpoint"
+    type: "string"
+    default: "https://api.example.com"
+  - name: "batch_size"
+    type: "number"
+    default: 10
+
+triggers:
+  - type: "cron"
+    config:
+      expression: "0 */6 * * *"
+      timezone: "UTC"
+
+steps:
+  - id: fetch_data
+    name: "Fetch data from API"
+    type: "http_request"
+    config:
+      method: "GET"
+      url: "{{ variables.api_endpoint }}/data"
+      headers:
+        Authorization: "Bearer {{ env.API_TOKEN }}"
+    outputs:
+      - variable: "raw_data"
+        path: "data"
+    retry:
+      max_attempts: 3
+      base_delay_seconds: 2.0
+
+  - id: process_data
+    name: "Process Data"
+    type: "loop"
+    depends_on: ["fetch_data"]
+    config:
+      over: "{{ steps.fetch_data.output.raw_data }}"
+      as: "item"
+      max_iterations: "{{ variables.batch_size }}"
+      steps:
+        - id: process_item
+          name: "Process Item"
+          type: "llm_call"
+          config:
+            prompt: "Process item: {{ item }}"
+            model: "gpt-4o-mini"
+            temperature: 0.3
+          outputs:
+            - variable: "processed_items"
+              path: "content"
+              mode: "append"
+
+  - id: conditional_step
+    name: "Conditional Processing"
+    type: "conditional"
+    depends_on: ["process_data"]
+    config:
+      condition: "{{ steps.process_data.output.processed_items | length > 0 }}"
+      then:
+        - id: save_results
+          name: "Save Results"
+          type: "mcp_tool"
+          config:
+            tool: "files"
+            args:
+              operation: "write"
+              path: "/tmp/results.json"
+              content: "{{ steps.process_data.output.processed_items }}"
+      else:
+        - id: no_data
+          name: "No Data Case"
+          type: "set_variable"
+          config:
+            name: "warning"
+            value: "No data to process"
+
+  - id: notify
+    name: "Send Notification"
+    type: "http_request"
+    depends_on: ["conditional_step"]
+    config:
+      method: "POST"
+      url: "https://hooks.slack.com/services/{{ env.SLACK_WEBHOOK }}"
+      json:
+        text: "Workflow completed: {{ workflow.name }}"
+    condition: "{{ steps.conditional_step.success }}"

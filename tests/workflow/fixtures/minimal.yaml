@@ -1,0 +1,8 @@
+version: "1.0"
+name: "minimal"
+steps:
+  - id: step1
+    type: "set_variable"
+    config:
+      name: "greeting"
+      value: "hello"

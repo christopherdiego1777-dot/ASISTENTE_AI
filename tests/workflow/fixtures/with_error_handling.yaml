@@ -1,0 +1,35 @@
+version: "1.0"
+name: "error_handling"
+steps:
+  - id: flaky_step
+    type: "mcp_tool"
+    config:
+      tool: "shell"
+      args:
+        command: "exit 1"
+    retry:
+      max_attempts: 3
+      base_delay_seconds: 1.0
+      max_delay_seconds: 30.0
+      exponential_base: 2.0
+    fallback:
+      step_id: "fallback_step"
+      condition: "on_failure"
+  - id: fallback_step
+    type: "set_variable"
+    config:
+      name: "error_handled"
+      value: "fallback executed"
+  - id: compensated_step
+    type: "set_variable"
+    config:
+      name: "value"
+      value: "done"
+    compensation:
+      step_id: "cleanup"
+      condition: "on_workflow_failure"
+  - id: cleanup
+    type: "set_variable"
+    config:
+      name: "cleaned_up"
+      value: "true"

@@ -1,0 +1,17 @@
+version: "1.0"
+name: "with_triggers"
+triggers:
+  - type: "cron"
+    config:
+      expression: "0 2 * * *"
+      timezone: "UTC"
+  - type: "file_watch"
+    config:
+      paths: ["/tmp/watch"]
+      events: ["modified", "created"]
+steps:
+  - id: step1
+    type: "set_variable"
+    config:
+      name: "triggered"
+      value: "true"

@@ -1,0 +1,15 @@
+version: "1.0"
+name: "circular"
+steps:
+  - id: step1
+    type: "set_variable"
+    depends_on: ["step2"]
+    config:
+      name: "a"
+      value: "1"
+  - id: step2
+    type: "set_variable"
+    depends_on: ["step1"]
+    config:
+      name: "b"
+      value: "2"
