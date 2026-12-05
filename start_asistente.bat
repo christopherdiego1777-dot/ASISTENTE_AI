@@ -123,26 +123,24 @@ if not exist ".env" (
         echo      .env creado desde .env.example
     ) else (
         echo      Creando .env basico...
-        (
-            echo LLM_API_KEY=
-            echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1
-            echo LLM_MODEL=meta/llama-3.1-70b-instruct
-            echo LLM_TEMPERATURE=0.7
-            echo LLM_MAX_TOKENS=2048
-            echo LLM_TIMEOUT_SECONDS=30
-            echo ASSISTANT_NAME=Jarvis
-            echo VOICE_ENABLED=true
-            echo VOICE_LANGUAGE=es-ES
-            echo VOICE_RATE=180
-            echo VOICE_LISTEN_TIMEOUT=5
-            echo VOICE_PHRASE_TIME_LIMIT=10
-            echo PORCUPINE_ACCESS_KEY=
-            echo PORCUPINE_KEYWORD_PATHS=
-            echo PORCUPINE_SENSITIVITY=0.5
-            echo PLUGINS_PATH=plugins
-            echo LOG_PATH=logs
-            echo DATA_PATH=data
-        ) > .env
+        echo LLM_API_KEY= > .env
+        echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1 >> .env
+        echo LLM_MODEL=meta/llama-3.1-70b-instruct >> .env
+        echo LLM_TEMPERATURE=0.7 >> .env
+        echo LLM_MAX_TOKENS=2048 >> .env
+        echo LLM_TIMEOUT_SECONDS=30 >> .env
+        echo ASSISTANT_NAME=Jarvis >> .env
+        echo VOICE_ENABLED=true >> .env
+        echo VOICE_LANGUAGE=es-ES >> .env
+        echo VOICE_RATE=180 >> .env
+        echo VOICE_LISTEN_TIMEOUT=5 >> .env
+        echo VOICE_PHRASE_TIME_LIMIT=10 >> .env
+        echo PORCUPINE_ACCESS_KEY= >> .env
+        echo PORCUPINE_KEYWORD_PATHS= >> .env
+        echo PORCUPINE_SENSITIVITY=0.5 >> .env
+        echo PLUGINS_PATH=plugins >> .env
+        echo LOG_PATH=logs >> .env
+        echo DATA_PATH=data >> .env
         echo      .env basico creado
     )
 ) else (
