@@ -7,7 +7,6 @@ import argparse
 import contextlib
 import json
 import logging
-import queue
 import signal
 import sys
 import threading
@@ -24,6 +23,7 @@ from core.memory import ContextManager, ConversationStore
 from core.plugin_manager import PluginManager
 from core.voice_engine import VoiceEngine
 from plugins.base_plugin import normalize_text
+from ui.desktop.window import AssistantWindow
 
 logger = logging.getLogger("asistente_ai")
 
@@ -195,133 +195,6 @@ class Assistant:
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
             yield "The language model is currently unavailable. Check the logs and try again."
-
-
-class AssistantWindow:
-    """Tkinter desktop interface that delegates work to an Assistant instance."""
-
-    def __init__(
-        self,
-        assistant: Assistant,
-        settings: Settings,
-        voice: VoiceEngine,
-        stop_event: threading.Event,
-    ) -> None:
-        self._assistant = assistant
-        self._settings = settings
-        self._voice = voice
-        self._stop_event = stop_event
-        self._results: queue.Queue[tuple[str, str]] = queue.Queue()
-        self._root: Any = None
-        self._transcript: Any = None
-        self._entry: Any = None
-        self._status: Any = None
-        self._speak_replies: Any = None
-        self._busy = False
-
-    def run(self) -> None:
-        """Create the window and block until the user closes it."""
-        import tkinter as tk
-        from tkinter import scrolledtext
-
-        root = tk.Tk()
-        root.title(f"{self._settings.assistant_name} - ASISTENTE_AI")
-        root.geometry("880x600")
-        root.minsize(640, 420)
-        self._root = root
-
-        transcript = scrolledtext.ScrolledText(root, wrap="word", state="disabled", padx=12, pady=12)
-        transcript.pack(fill="both", expand=True, padx=12, pady=(12, 6))
-        self._transcript = transcript
-
-        controls = tk.Frame(root)
-        controls.pack(fill="x", padx=12, pady=(0, 6))
-        entry = tk.Entry(controls)
-        entry.pack(side="left", fill="x", expand=True, ipady=4)
-        entry.bind("<Return>", self._submit)
-        self._entry = entry
-        send_button = tk.Button(controls, text="Send", command=self._submit)
-        send_button.pack(side="left", padx=(8, 0))
-
-        footer = tk.Frame(root)
-        footer.pack(fill="x", padx=12, pady=(0, 12))
-        status = tk.Label(footer, text="Ready", anchor="w")
-        status.pack(side="left")
-        self._status = status
-        speak_var = tk.BooleanVar(value=self._settings.voice_enabled and self._voice.can_speak)
-        speak_check = tk.Checkbutton(
-            footer,
-            text="Speak replies",
-            variable=speak_var,
-            state="normal" if self._voice.can_speak else "disabled",
-        )
-        speak_check.pack(side="right")
-        self._speak_replies = speak_var
-
-        root.protocol("WM_DELETE_WINDOW", self._close)
-        root.after(120, self._poll_results)
-        self._append("System", f"{self._settings.assistant_name} is ready. Type a request to begin.")
-        entry.focus_set()
-        root.mainloop()
-
-    def _submit(self, _event: Any = None) -> None:
-        if self._root is None:
-            return
-        query = self._entry.get().strip()
-        if not query:
-            return
-        if self._busy:
-            self._status.configure(text="Please wait for the current request")
-            return
-        self._busy = True
-        self._entry.delete(0, "end")
-        self._append("You", query)
-        self._status.configure(text="Thinking...")
-        threading.Thread(target=self._process, args=(query,), daemon=True).start()
-
-    def _process(self, query: str) -> None:
-        try:
-            response = self._assistant.respond(query)
-        except Exception:
-            logger.exception("The GUI request failed unexpectedly")
-            response = "The request could not be completed. Check the logs for details."
-        self._results.put((query, response))
-
-    def _poll_results(self) -> None:
-        if self._root is None:
-            return
-        try:
-            _query, response = self._results.get_nowait()
-        except queue.Empty:
-            pass
-        else:
-            self._append("Assistant", response)
-            self._busy = False
-            self._status.configure(text="Ready")
-            if self._speak_replies.get():
-                threading.Thread(target=self._voice.speak, args=(response,), daemon=True).start()
-
-        if self._stop_event.is_set():
-            self._close()
-            return
-        self._root.after(120, self._poll_results)
-
-    def _append(self, speaker: str, text: str) -> None:
-        if self._transcript is None:
-            return
-        self._transcript.configure(state="normal")
-        self._transcript.insert("end", f"{speaker}: {text}\n\n")
-        self._transcript.configure(state="disabled")
-        self._transcript.see("end")
-
-    def _close(self) -> None:
-        if self._root is None:
-            return
-        self._stop_event.set()
-        root = self._root
-        self._root = None
-        logger.info("Closing the graphical interface")
-        root.destroy()
 
 
 def setup_logging(level: str, log_dir: Path) -> None:

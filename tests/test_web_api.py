@@ -7,9 +7,9 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 from main import Assistant
-from ui.web.test_app import set_test_assistant, set_test_store, test_app
 
 from core.memory import ConversationStore
+from ui.web.test_app import set_test_assistant, set_test_store, test_app
 
 
 class TestWebAPI:

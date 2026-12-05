@@ -24,3 +24,6 @@ urllib3>=2.0,<3.0
 
 # Microphone backend required by SpeechRecognition
 PyAudio>=0.2.14,<0.3
+
+# Anti-aliased orb rendering for the desktop HUD
+Pillow>=10.0,<14.0

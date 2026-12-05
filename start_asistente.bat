@@ -101,7 +101,7 @@ echo.
 
 REM --- 4. Dependencias ----------------------------------------
 echo [4/6] Verificando dependencias...
-python -c "import core, pydantic, fastapi, croniter, jinja2, yaml, aiohttp, urllib3" >nul 2>&1
+python -c "import core, pydantic, fastapi, croniter, jinja2, yaml, aiohttp, urllib3, PIL" >nul 2>&1
 if errorlevel 1 (
     echo      Instalando dependencias, la primera vez puede tardar...
     python -m pip install --upgrade pip --quiet
