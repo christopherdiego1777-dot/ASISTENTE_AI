@@ -125,7 +125,7 @@ if not exist ".env" (
         echo      Creando .env basico...
         echo LLM_API_KEY= > .env
         echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1 >> .env
-        echo LLM_MODEL=meta/llama-3.1-70b-instruct >> .env
+        echo LLM_MODEL=nvidia/nemotron-3-ultra >> .env
         echo LLM_TEMPERATURE=0.7 >> .env
         echo LLM_MAX_TOKENS=2048 >> .env
         echo LLM_TIMEOUT_SECONDS=30 >> .env

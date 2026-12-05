@@ -322,9 +322,14 @@ class LLMClient:
 
             try:
                 loop = asyncio.get_running_loop()
-                loop.create_task(self._async_client.aclose())
+                if not loop.is_closed():
+                    loop.create_task(self._async_client.aclose())
             except RuntimeError:
-                asyncio.run(self._async_client.aclose())
+                # No running loop or loop is closed, try to close directly
+                try:
+                    asyncio.run(self._async_client.aclose())
+                except RuntimeError:
+                    pass  # Ignore if loop is closed
             self._async_client = None
 
     async def aclose(self) -> None:
