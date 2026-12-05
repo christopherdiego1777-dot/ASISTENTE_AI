@@ -447,8 +447,93 @@ def main(argv: Sequence[str] | None = None) -> int:
         temperature=settings.llm_temperature,
     )
 
-    # Initialize conversation memory
-    conversation_store = ConversationStore(settings.log_path / "conversations.db")
+    # Initialize conversation memory with graceful fallback
+    conversation_store = None
+    try:
+        conversation_store = ConversationStore(settings.log_path / "conversations.db")
+    except Exception as e:
+        logger.warning(f"Conversation store (ChromaDB) failed: {e}")
+        logger.info("Trying with in-memory ChromaDB...")
+        try:
+            # Try with in-memory ChromaDB
+            import chromadb
+            from chromadb.config import Settings as ChromaSettings
+            chroma_client = chromadb.Client(settings=ChromaSettings(anonymized_telemetry=False))
+            # Create a simple wrapper that uses in-memory chroma
+            class SimpleConversationStore:
+                def __init__(self, db_path):
+                    self._db_path = Path(db_path)
+                    self._db_path.parent.mkdir(parents=True, exist_ok=True)
+                    self._init_db()
+                    self._chroma = chroma_client
+                    self._collection = self._chroma.get_or_create_collection(
+                        name="conversation_messages", metadata={"hnsw:space": "cosine"}
+                    )
+                def _init_db(self):
+                    import sqlite3
+                    with sqlite3.connect(self._db_path) as conn:
+                        conn.execute("""
+                            CREATE TABLE IF NOT EXISTS conversations (
+                                id TEXT PRIMARY KEY, title TEXT, created_at TEXT NOT NULL,
+                                updated_at TEXT NOT NULL, metadata TEXT
+                            )
+                        """)
+                        conn.execute("""
+                            CREATE TABLE IF NOT EXISTS messages (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                conversation_id TEXT NOT NULL, role TEXT NOT NULL,
+                                content TEXT NOT NULL, timestamp TEXT NOT NULL,
+                                metadata TEXT, FOREIGN KEY(conversation_id) REFERENCES conversations(id)
+                            )
+                        """)
+                def _conn(self):
+                    import sqlite3
+                    conn = sqlite3.connect(self._db_path)
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("PRAGMA foreign_keys = ON")
+                    return conn
+                def add_message(self, conv_id, role, content, metadata=None):
+                    import json
+                    from datetime import datetime, timezone
+                    ts = datetime.now(timezone.utc).isoformat()
+                    with self._conn() as conn:
+                        cur = conn.execute(
+                            "INSERT INTO messages(conversation_id,role,content,timestamp,metadata) VALUES(?,?,?,?,?)",
+                            (conv_id, role, content, ts, json.dumps(metadata or {}))
+                        )
+                        msg_id = cur.lastrowid
+                        # Also index in chroma
+                        try:
+                            self._collection.add(
+                                documents=[content], metadatas=[{"conversation_id": conv_id, "role": role}],
+                                ids=[f"{conv_id}_{msg_id}"]
+                            )
+                        except Exception:
+                            pass
+                        return msg_id
+                def get_messages(self, conv_id, limit=50):
+                    with self._conn() as conn:
+                        rows = conn.execute(
+                            "SELECT * FROM messages WHERE conversation_id=? ORDER BY timestamp DESC LIMIT ?",
+                            (conv_id, limit)
+                        ).fetchall()
+                        return [dict(r) for r in rows]
+                def create_conversation(self, title=""):
+                    import uuid
+                    from datetime import datetime, timezone
+                    conv_id = str(uuid.uuid4())[:8]
+                    now = datetime.now(timezone.utc).isoformat()
+                    with self._conn() as conn:
+                        conn.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES(?,?,?,?)",
+                                     (conv_id, title, now, now))
+                    return conv_id
+                def close(self):
+                    pass
+            conversation_store = SimpleConversationStore(settings.log_path / "conversations.db")
+            logger.info("Using simplified in-memory conversation store")
+        except Exception as e2:
+            logger.error(f"All conversation store attempts failed: {e2}")
+            raise
 
     voice = VoiceEngine(
         language=settings.voice_language,

@@ -79,15 +79,52 @@ class ConversationStore:
             """)
 
     def _init_chroma(self) -> None:
-        """Initialize ChromaDB client and collection."""
-        self._chroma = chromadb.PersistentClient(
-            path=str(self._chroma_path),
-            settings=ChromaSettings(anonymized_telemetry=False),
-        )
-        self._collection = self._chroma.get_or_create_collection(
-            name="conversation_messages",
-            metadata={"hnsw:space": "cosine"},
-        )
+        """Initialize ChromaDB client and collection with auto-recovery."""
+        import os
+        os.environ["CHROMA_TELEMETRY"] = "FALSE"
+        os.environ["ANONYMIZED_TELEMETRY"] = "FALSE"
+        
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                self._chroma = chromadb.PersistentClient(
+                    path=str(self._chroma_path),
+                    settings=ChromaSettings(
+                        anonymized_telemetry=False,
+                        allow_reset=True,
+                    ),
+                )
+                self._collection = self._chroma.get_or_create_collection(
+                    name="conversation_messages",
+                    metadata={"hnsw:space": "cosine"},
+                )
+                return
+            except (KeyError, ValueError, RuntimeError) as e:
+                logger.warning(f"ChromaDB init attempt {attempt + 1} failed: {e}")
+                if attempt < max_retries - 1:
+                    # Try to reset the chroma directory
+                    import shutil
+                    if self._chroma_path.exists():
+                        try:
+                            shutil.rmtree(self._chroma_path)
+                        except Exception:
+                            pass
+                    self._chroma_path.mkdir(parents=True, exist_ok=True)
+                else:
+                    # Last resort: use in-memory client
+                    logger.warning("ChromaDB persistent failed, falling back to in-memory")
+                    self._chroma = chromadb.Client(
+                        settings=ChromaSettings(anonymized_telemetry=False)
+                    )
+                    self._collection = self._chroma.get_or_create_collection(
+                        name="conversation_messages",
+                        metadata={"hnsw:space": "cosine"},
+                    )
+                    return
+            except Exception as e:
+                logger.error(f"ChromaDB unexpected error: {e}")
+                if attempt == max_retries - 1:
+                    raise
 
     @contextmanager
     def _conn(self) -> Any:
