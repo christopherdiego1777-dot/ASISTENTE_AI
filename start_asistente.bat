@@ -1,32 +1,34 @@
 @echo off
 REM ============================================================
-REM  ASISTENTE_AI - Launcher para Windows
+REM  ASISTENTE_AI - Launcher para Windows (VERBOSE)
 REM  Doble clic = GUI estilo Jarvis
 REM ============================================================
 
-title ASISTENTE_AI
+title ASISTENTE_AI - Iniciando...
 color 0A
 chcp 65001 >nul
 
 REM ─── Config ────────────────────────────────────────────────
 set "SCRIPT_DIR=%~dp0"
-cd /d "%SCRIPT_DIR%" 2>nul
+echo [DEBUG] Directorio del script: %SCRIPT_DIR%
+cd /d "%SCRIPT_DIR%"
+if errorlevel 1 (
+    echo ERROR: No se puede cambiar al directorio %SCRIPT_DIR%
+    pause
+    exit /b 1
+)
+echo [OK] Directorio de trabajo: %CD%
 
 cls
 echo.
 echo  +----------------------------------------------------------+
-echo  |  ██████  ██████  ██████  ██      ███████ ██████          |
-echo  | ██    ██ ██   ██ ██   ██ ██      ██      ██   ██         |
-echo  | ██    ██ ██████  ██   ██ ██      █████   ██████          |
-echo  | ██    ██ ██   ██ ██   ██ ██      ██      ██   ██         |
-echo  |  ██████  ██   ██ ██████  ███████ ███████ ██   ██         |
-echo  |                                                          |
-echo  |       Asistente de escritorio modular  v0.1              |
+echo  |  ASISTENTE_AI  v0.1                                       |
+echo  |  Asistente de escritorio modular                          |
 echo  +----------------------------------------------------------+
 echo.
 
 REM ─── 1. Python ─────────────────────────────────────────────
-echo [....] Buscando Python...
+echo [1/5] Buscando Python...
 set "PY_CMD="
 python --version >nul 2>&1 && set "PY_CMD=python"
 if not defined PY_CMD py -3 --version >nul 2>&1 && set "PY_CMD=py -3"
@@ -47,38 +49,80 @@ if not defined PY_CMD (
     exit /b 1
 )
 
-echo [OK] Python: %PY_CMD%
+echo [OK] Python encontrado: %PY_CMD%
 %PY_CMD% --version
 echo.
 
 REM ─── 2. Entorno virtual ────────────────────────────────────
-echo [....] Preparando entorno virtual...
+echo [2/5] Preparando entorno virtual (.venv)...
 if not exist ".venv" (
-    %PY_CMD% -m venv .venv >nul 2>&1
+    echo      Creando .venv...
+    %PY_CMD% -m venv .venv
     if errorlevel 1 (
-        echo  ERROR: No se pudo crear .venv (permisos/antivirus?)
-        pause & exit /b 1
+        echo.
+        echo  ERROR: No se pudo crear .venv
+        echo  Causas: permisos, antivirus, ruta muy larga
+        echo.
+        pause
+        exit /b 1
     )
+    echo      .venv creado OK
+) else (
+    echo      .venv ya existe
 )
 echo [OK] Entorno virtual listo
 echo.
 
-REM ─── 3. Dependencias ───────────────────────────────────────
-echo [....] Instalando dependencias...
-call .venv\Scripts\activate.bat >nul
-python -m pip install --upgrade pip --quiet >nul 2>&1
-pip install -e . --quiet >nul 2>&1
+REM ─── 3. Activar venv ───────────────────────────────────────
+echo [3/5] Activando entorno virtual...
+if not exist ".venv\Scripts\activate.bat" (
+    echo.
+    echo  ERROR: No se encuentra .venv\Scripts\activate.bat
+    echo  El entorno virtual esta danado.
+    echo.
+    pause
+    exit /b 1
+)
+call .venv\Scripts\activate.bat
 if errorlevel 1 (
-    pip install pydantic pydantic-settings python-dotenv requests httpx psutil SpeechRecognition pyttsx3 PyAutoGUI chromadb sentence-transformers fastapi uvicorn python-multipart --quiet >nul 2>&1
+    echo.
+    echo  ERROR: No se pudo activar el entorno virtual
+    echo.
+    pause
+    exit /b 1
+)
+echo [OK] Entorno virtual activado
+echo.
+
+REM ─── 4. Dependencias ───────────────────────────────────────
+echo [4/5] Instalando/actualizando dependencias...
+echo      Actualizando pip...
+python -m pip install --upgrade pip --quiet
+echo      Instalando ASISTENTE_AI...
+pip install -e . --quiet
+if errorlevel 1 (
+    echo      [WARN] Fallo 'pip install -e .', instalando paquetes basicos...
+    pip install pydantic pydantic-settings python-dotenv requests httpx psutil SpeechRecognition pyttsx3 PyAutoGUI chromadb sentence-transformers fastapi uvicorn python-multipart --quiet
+    if errorlevel 1 (
+        echo.
+        echo  ERROR: No se pudieron instalar las dependencias
+        echo  Intenta manual: pip install -e .
+        echo.
+        pause
+        exit /b 1
+    )
 )
 echo [OK] Dependencias instaladas
 echo.
 
-REM ─── 4. Configuración .env ─────────────────────────────────
+REM ─── 5. Configuración .env ─────────────────────────────────
+echo [5/5] Verificando configuracion (.env)...
 if not exist ".env" (
     if exist ".env.example" (
         copy /y .env.example .env >nul
+        echo      .env creado desde .env.example
     ) else (
+        echo      Creando .env basico...
         (
             echo LLM_API_KEY=
             echo LLM_BASE_URL=https://integrate.api.nvidia.com/v1
@@ -99,10 +143,15 @@ if not exist ".env" (
             echo LOG_PATH=logs
             echo DATA_PATH=data
         ) > .env
+        echo      .env basico creado
     )
+) else (
+    echo      .env ya existe
 )
+echo [OK] Configuracion lista
+echo.
 
-REM ─── 5. LANZAR GUI ─────────────────────────────────────────
+REM ─── 6. LANZAR GUI ─────────────────────────────────────────
 cls
 echo.
 echo  +----------------------------------------------------------+
@@ -116,7 +165,7 @@ set "ERR=%ERRORLEVEL%"
 if %ERR% neq 0 (
     echo.
     echo  +----------------------------------------------------------+
-    echo  |  La GUI terminó con error (codigo %ERR%)                |
+    echo  |  La GUI termino con error (codigo %ERR%)                |
     echo  |                                                          |
     echo  |  Causas comunes:                                       |
     echo  |   - Falta LLM_API_KEY en .env (edita el archivo)       |
@@ -134,4 +183,5 @@ echo  +----------------------------------------------------------+
 echo  |  ASISTENTE_AI finalizado                                 |
 echo  +----------------------------------------------------------+
 echo.
+echo Presiona ENTER para cerrar...
 pause >nul
