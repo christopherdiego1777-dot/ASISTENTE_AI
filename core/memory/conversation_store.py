@@ -5,15 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-import chromadb
-from chromadb.config import Settings as ChromaSettings
-from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +37,54 @@ class ConversationStore:
         *,
         chroma_path: Path | None = None,
         embedding_model: str = _EMBEDDING_MODEL,
+        lazy_indexing: bool = False,
     ) -> None:
         self._db_path = Path(db_path)
         self._chroma_path = chroma_path or self._db_path.parent / "chroma"
         self._embedding_model_name = embedding_model
+        self._lazy_indexing = lazy_indexing
 
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._chroma_path.mkdir(parents=True, exist_ok=True)
 
         self._init_db()
-        self._init_chroma()
-        self._embedder = SentenceTransformer(embedding_model)
+        self._chroma: Any | None = None
+        self._collection: Any | None = None
+        self._chroma_lock = threading.Lock()
+        self._embedder: Any | None = None
+        self._embedder_lock = threading.Lock()
+
+    def _get_collection(self) -> Any:
+        """Initialize ChromaDB only when the vector index is first needed."""
+        if self._collection is None:
+            with self._chroma_lock:
+                if self._collection is None:
+                    self._init_chroma()
+        return self._collection
+
+    def _get_embedder(self) -> Any:
+        """Load the embedding model only when semantic search is first used."""
+        if self._embedder is None:
+            with self._embedder_lock:
+                if self._embedder is None:
+                    from sentence_transformers import SentenceTransformer
+
+                    try:
+                        # Warm starts should not wait on a HuggingFace network check.
+                        self._embedder = SentenceTransformer(
+                            self._embedding_model_name, local_files_only=True
+                        )
+                    except Exception:
+                        self._embedder = SentenceTransformer(self._embedding_model_name)
+        return self._embedder
+
+    def warm_up(self) -> None:
+        """Preload ChromaDB and the embedding model in the background."""
+        try:
+            self._get_collection()
+            self._get_embedder()
+        except Exception:
+            logger.warning("The memory backend could not be preloaded", exc_info=True)
 
     def _init_db(self) -> None:
         """Initialize SQLite schema."""
@@ -87,9 +121,13 @@ class ConversationStore:
     def _init_chroma(self) -> None:
         """Initialize ChromaDB client and collection with auto-recovery."""
         import os
+
+        import chromadb
+        from chromadb.config import Settings as ChromaSettings
+
         os.environ["CHROMA_TELEMETRY"] = "FALSE"
         os.environ["ANONYMIZED_TELEMETRY"] = "FALSE"
-        
+
         max_retries = 3
         for attempt in range(max_retries):
             try:
@@ -205,9 +243,11 @@ class ConversationStore:
         timestamp: str,
     ) -> None:
         """Add message to vector index."""
+        if self._lazy_indexing and self._embedder is None:
+            return
         try:
-            embedding = self._embedder.encode(content).tolist()
-            self._collection.add(
+            embedding = self._get_embedder().encode(content).tolist()
+            self._get_collection().add(
                 ids=[f"msg_{message_id}"],
                 embeddings=[embedding],
                 documents=[content],
@@ -325,9 +365,9 @@ class ConversationStore:
             deleted = cursor.rowcount > 0
 
         if deleted:
-            # Remove from vector index
+            # Remove from vector index only if it was already initialized.
             try:
-                if msg_ids:
+                if msg_ids and self._collection is not None:
                     ids = [f"msg_{mid}" for mid in msg_ids]
                     self._collection.delete(ids=ids)
             except Exception as e:
@@ -343,8 +383,12 @@ class ConversationStore:
 
         # Clear vector index
         try:
+            self._get_collection()
             self._chroma.delete_collection("conversation_messages")
-            self._init_chroma()
+            self._collection = self._chroma.get_or_create_collection(
+                name="conversation_messages",
+                metadata={"hnsw:space": "cosine"},
+            )
         except Exception as e:
             logger.warning("Failed to clear vector index: %s", e)
 
@@ -370,13 +414,13 @@ class ConversationStore:
             List of matching messages with similarity scores
         """
         try:
-            query_embedding = self._embedder.encode(query).tolist()
+            query_embedding = self._get_embedder().encode(query).tolist()
 
             where = {}
             if conversation_id:
                 where["conversation_id"] = conversation_id
 
-            results = self._collection.query(
+            results = self._get_collection().query(
                 query_embeddings=[query_embedding],
                 n_results=k,
                 where=where if where else None,

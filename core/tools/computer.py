@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
-import shutil
-import subprocess
-import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -135,37 +131,17 @@ class ComputerController:
         return base / f"captura-{stamp}.png"
 
     def open_path(self, path: str) -> str:
+        from core.apps import open_path as open_existing_path
+
         target = Path(path).expanduser()
-        if not target.exists():
-            raise ValueError(f"the path does not exist: {target}")
-        if sys.platform == "win32":
-            os.startfile(str(target))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)])
-        else:
-            subprocess.Popen(["xdg-open", str(target)])
-        return f"Abrí {target}."
+        return open_existing_path(target)
 
     def open_app(self, name: str) -> str:
+        from core.apps import open_application
+
         cleaned = str(name).strip().strip("\"'")
         if not cleaned:
             raise ValueError("application name cannot be empty")
         if _UNSAFE.search(cleaned):
             raise ValueError("application name contains unsafe characters")
-        resolved = shutil.which(cleaned)
-        if resolved:
-            subprocess.Popen(
-                [resolved],
-                cwd=Path.home(),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return f"Abrí {Path(cleaned).name}."
-        if sys.platform == "win32":
-            try:
-                os.startfile(cleaned)  # type: ignore[attr-defined]
-            except OSError as exc:
-                raise ValueError(f"I could not find the application '{cleaned}'") from exc
-            return f"Intenté abrir {cleaned}."
-        raise ValueError(f"I could not find the application '{cleaned}'")
+        return open_application(cleaned)

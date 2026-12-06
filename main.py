@@ -18,12 +18,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from core.agent import ToolAgent
+from core.agent import ToolAgent, parse_action
 from core.awareness import ActivityTracker, AwarenessStore, build_briefing, collect_snapshot
 from core.config import PROJECT_ROOT, Settings, get_settings
 from core.llm_client import LLMClient, LLMError
 from core.memory import ContextManager, ConversationStore
 from core.plugin_manager import PluginManager
+from core.replies import describe_action, describe_action_failure, finalize_reply, is_pure_action_json
 from core.tools import ComputerController
 from core.tools.defaults import build_default_registry
 from core.voice_engine import VoiceEngine
@@ -64,6 +65,10 @@ class Assistant:
         r")(?!\w)",
         re.IGNORECASE,
     )
+    _AGENT_LAUNCH = re.compile(
+        r"^\s*(?:abre(?:me)?|abrir|lanza(?:r)?|inicia(?:r)?|ejecuta(?:r)?|open|launch|run|start)\b",
+        re.IGNORECASE,
+    )
 
     def __init__(
         self,
@@ -94,7 +99,9 @@ class Assistant:
             reserve_tokens=1000,
             system_prompt=(
                 f"You are {settings.assistant_name}, a warm, proactive desktop assistant running locally. "
-                "Answer in the user's language, keep responses concise, and speak like a trusted human aide. "
+                "Answer in the user's language and speak like a trusted human aide. "
+                "Be very brief: one or two short sentences, under 240 characters. "
+                "Never print tool calls, JSON, commands, code blocks or raw logs unless the user explicitly asks. "
                 "You can act on the computer through tools handled by the system. Never claim that an action "
                 "succeeded unless an observation confirms it; if you cannot do something, explain the next attempt."
             ),
@@ -109,22 +116,20 @@ class Assistant:
         """Resolve a request using plugins, the autonomous agent, then the LLM."""
         cleaned = query.strip()
         if not cleaned:
-            return "Please provide a request."
+            return "Dime qué necesitas."
 
         plugin_result = self._plugins.execute(cleaned)
         if plugin_result is not None:
-            self._remember_turn(cleaned, plugin_result.message)
-            return plugin_result.message
+            message = plugin_result.message.strip() or ("Listo." if plugin_result.success else "No pude hacerlo.")
+            self._remember_turn(cleaned, message)
+            return message
 
         if self._agent is not None and self._should_use_agent(cleaned):
             return self._respond_with_agent(cleaned)
 
         if not self._llm.is_configured:
             logger.warning("No plugin matched the query and the LLM client is not configured")
-            answer = (
-                "No local plugin handled this request and the LLM backend is not configured. "
-                "Set LLM_API_KEY in the .env file to enable remote answers."
-            )
+            answer = "No tengo un plugin local para eso y falta configurar LLM_API_KEY."
             self._remember_turn(cleaned, answer)
             return answer
 
@@ -138,11 +143,12 @@ class Assistant:
                     for m in messages[1:-1]  # exclude system and current query
                 ],
             )
-            self._remember_turn(cleaned, response)
-            return response
+            answer = self._finalize_model_reply(response)
+            self._remember_turn(cleaned, answer)
+            return answer
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
-            return "The language model is currently unavailable. Check the logs and try again."
+            return "El modelo no está disponible ahora mismo."
 
     # --------------------------------------------------------------- awareness
     def warm_up(self) -> str:
@@ -219,6 +225,8 @@ class Assistant:
         normalized = normalize_text(query)
         if normalized.startswith("/do ") or normalized.startswith("do "):
             return True
+        if self._AGENT_LAUNCH.match(normalized):
+            return True
         return bool(self._AGENT_INTENT.search(normalized))
 
     @staticmethod
@@ -229,11 +237,29 @@ class Assistant:
         goal = self._strip_agent_prefix(query)
         assert self._agent is not None  # guarded by the caller
         result = self._agent.run(goal, context=self._awareness_context())
-        answer = result.answer.strip() or "No pude completar la tarea."
+        answer = finalize_reply(result.answer.strip() or "No pude completar la tarea.", max_chars=240)
         if not result.success:
             logger.warning("Agent did not report success for: %s", goal)
         self._remember_turn(query, answer)
         return answer
+
+    def _finalize_model_reply(self, raw: str) -> str:
+        """Hide raw tool-call JSON and keep conversational answers short."""
+        if not is_pure_action_json(raw):
+            return finalize_reply(raw)
+        action = parse_action(raw)
+        if action is None:
+            return finalize_reply(raw)
+        if action.action.casefold() in {"finish", "done"}:
+            return finalize_reply(str(action.args.get("answer", "")))
+        if self._agent is not None:
+            try:
+                self._agent.execute(action.action, action.args)
+            except Exception:
+                logger.info("Could not execute model action '%s'", action.action)
+                return describe_action_failure(action.action, action.args)
+            return describe_action(action.action, action.args)
+        return describe_action(action.action, action.args)
 
     # ------------------------------------------------------------------ memory
     def _remember_turn(self, query: str, response: str) -> None:
@@ -243,55 +269,8 @@ class Assistant:
             self._awareness.record_task(query, response, session_id=self._conversation_id)
 
     def respond_streaming(self, query: str):
-        """Stream response for real-time UI updates."""
-        cleaned = query.strip()
-        if not cleaned:
-            yield "Please provide a request."
-            return
-
-        plugin_result = self._plugins.execute(cleaned)
-        if plugin_result is not None:
-            self._remember_turn(cleaned, plugin_result.message)
-            yield plugin_result.message
-            return
-
-        if self._agent is not None and self._should_use_agent(cleaned):
-            yield self._respond_with_agent(cleaned)
-            return
-
-        if not self._llm.is_configured:
-            yield (
-                "No local plugin handled this request and the LLM backend is not configured. "
-                "Set LLM_API_KEY in the .env file to enable remote answers."
-            )
-            return
-
-        try:
-            messages = self._context_manager.build_context(
-                self._conversation_id, cleaned
-            )
-            system_prompt = self._system_prompt_for_request()
-            history = [
-                type("ChatMessage", (), {"role": m["role"], "content": m["content"]})()
-                for m in messages[1:-1]
-            ]
-
-            chunks: list[str] = []
-            for chunk in self._llm.stream_complete_sync(
-                cleaned,
-                system_prompt=system_prompt,
-                history=history,
-            ):
-                chunks.append(chunk)
-                yield chunk
-
-            response = "".join(chunks).strip()
-            if response:
-                self._remember_turn(cleaned, response)
-
-        except LLMError as exc:
-            logger.error("LLM completion failed: %s", exc)
-            yield "The language model is currently unavailable. Check the logs and try again."
+        """Yield the finalized response (kept for API compatibility)."""
+        yield self.respond(query)
 
 
 def setup_logging(level: str, log_dir: Path) -> None:
@@ -425,7 +404,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Initialize conversation memory with graceful fallback
     conversation_store = None
     try:
-        conversation_store = ConversationStore(settings.log_path / "conversations.db")
+        conversation_store = ConversationStore(
+            settings.log_path / "conversations.db", lazy_indexing=True
+        )
+        threading.Thread(target=conversation_store.warm_up, daemon=True).start()
     except Exception as e:
         logger.warning(f"Conversation store (ChromaDB) failed: {e}")
         logger.info("Trying with in-memory ChromaDB...")

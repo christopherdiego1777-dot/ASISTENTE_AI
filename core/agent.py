@@ -99,6 +99,10 @@ class ToolAgent:
         self._temperature = temperature
         self._name = assistant_name
 
+    def execute(self, action: str, args: dict[str, Any] | None = None) -> str:
+        """Execute one tool call directly, without asking the model."""
+        return self._registry.execute(action, args or {})
+
     def run(self, goal: str, *, context: str = "") -> AgentResult:
         """Attempt ``goal`` until it finishes or the step budget is exhausted."""
         cleaned = goal.strip()
@@ -213,6 +217,7 @@ class ToolAgent:
             "- Espera la observación antes de afirmar que algo funcionó; no inventes resultados.\n"
             "- Si una herramienta falla, lee el error y prueba otra estrategia.\n"
             "- No ejecutes acciones destructivas que el usuario no haya pedido explícitamente.\n"
+            "- Cuando termines, responde en una sola frase corta y natural, sin JSON ni comandos.\n"
             "- Responde en el idioma del usuario.\n\n"
             f"Contexto del equipo:\n{context_block}\n\n"
             f"Herramientas disponibles:\n{self._registry.describe()}"
