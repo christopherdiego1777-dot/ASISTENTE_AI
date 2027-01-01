@@ -1,0 +1,61 @@
+version: "1.0"
+name: "informe diario"
+variables:
+  - name: "items"
+    type: "array"
+    default: ["a", "b", "c"]
+  - name: "seen"
+    default: ""
+triggers:
+  - type: "manual"
+steps:
+  - id: collect
+    type: "loop"
+    config:
+      over: "{{ variables.items }}"
+      as: "letter"
+      steps:
+        - id: upper
+          type: "set_variable"
+          config: {name: "current", value: "{{ letter | upper }}"}
+        - id: only_b
+          type: "conditional"
+          depends_on: ["upper"]
+          config:
+            condition: "{{ letter == 'b' }}"
+            then:
+              - id: mark
+                type: "set_variable"
+                config: {name: "marked", value: "{{ variables.current }}"}
+        - id: append
+          type: "set_variable"
+          depends_on: ["only_b"]
+          config: {name: "seen", value: "{{ variables.seen }}{{ variables.current }}"}
+  - id: decide
+    type: "conditional"
+    depends_on: ["collect"]
+    config:
+      condition: "{{ steps.collect.output.count == 3 }}"
+      then:
+        - id: ok
+          type: "set_variable"
+          config: {name: "status", value: "complete"}
+      else:
+        - id: bad
+          type: "set_variable"
+          config: {name: "status", value: "incomplete"}
+  - id: fan_out
+    type: "parallel"
+    depends_on: ["decide"]
+    config:
+      branches:
+        - name: "left"
+          steps:
+            - id: left_step
+              type: "set_variable"
+              config: {name: "left", value: "{{ variables.seen }}-left"}
+        - name: "right"
+          steps:
+            - id: right_step
+              type: "set_variable"
+              config: {name: "right", value: "{{ variables.status }}-right"}

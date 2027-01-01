@@ -107,8 +107,12 @@ class LLMClient:
         messages: Sequence[ChatMessage],
         *,
         temperature: float | None = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """Send a chat history and return the assistant text response with automatic model fallback.
+
+        ``model`` and ``max_tokens`` override the client defaults for this request only.
 
         Raises:
             LLMConfigurationError: The client lacks an API key or messages.
@@ -116,7 +120,7 @@ class LLMClient:
                 HTTP error status.
             LLMResponseError: The JSON body does not contain usable content.
         """
-        return self.chat_with_fallback(messages, temperature)
+        return self.chat_with_fallback(messages, temperature, model=model, max_tokens=max_tokens)
 
     def complete(
         self,
@@ -183,7 +187,14 @@ class LLMClient:
         logger.warning("No working model found, using default")
         return self._model
 
-    def chat_with_fallback(self, messages: Sequence[ChatMessage], temperature: float | None = None) -> str:
+    def chat_with_fallback(
+        self,
+        messages: Sequence[ChatMessage],
+        temperature: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
         """Chat with automatic model fallback on 404 (model not found) errors."""
         if not self.is_configured:
             raise LLMConfigurationError("LLM API key and model must be configured")
@@ -191,12 +202,13 @@ class LLMClient:
             raise LLMConfigurationError("At least one chat message is required")
 
         temp = self._temperature if temperature is None else temperature
-        max_tok = self._max_tokens
+        max_tok = self._max_tokens if max_tokens is None else max_tokens
+        requested = model or self._model
 
         # Try current model first
-        if self._model:
+        if requested:
             body = {
-                "model": self._model,
+                "model": requested,
                 "messages": [{"role": m.role, "content": m.content} for m in messages],
                 "temperature": temp,
                 "max_tokens": max_tok,
@@ -219,7 +231,7 @@ class LLMClient:
                     except ValueError as exc:
                         raise LLMResponseError("LLM endpoint returned invalid JSON") from exc
                     content = self._extract_content(payload)
-                    logger.info(f"LLM completion successful with model {self._model}")
+                    logger.info(f"LLM completion successful with model {requested}")
                     return content
                 # Only fallback on 404 (model not found)
                 if response.status_code != 404:
@@ -238,21 +250,22 @@ class LLMClient:
 
         # Fallback: try known models (only on 404 and if fallback enabled)
         if self._enable_fallback:
-            logger.warning(f"Model {self._model} not found (404), trying fallback models...")
-            for model in KNOWN_MODELS:
-                if model == self._model:
+            logger.warning(f"Model {requested} not found (404), trying fallback models...")
+            for candidate in KNOWN_MODELS:
+                if candidate == requested:
                     continue
-                logger.info(f"Trying fallback model: {model}")
-                result = self._try_model(model, list(messages), temperature=temp, max_tokens=max_tok)
+                logger.info(f"Trying fallback model: {candidate}")
+                result = self._try_model(candidate, list(messages), temperature=temp, max_tokens=max_tok)
                 if result is not None:
-                    logger.info(f"Fallback successful with model: {model}")
-                    self._model = model  # Update to working model for future calls
+                    logger.info(f"Fallback successful with model: {candidate}")
+                    if model is None:
+                        self._model = candidate  # Update to working model for future calls
                     return result
 
             raise LLMRequestError("All known models failed. Check API key and connectivity.")
         else:
             # Fallback disabled, raise original 404 error
-            raise LLMRequestError(f"LLM endpoint returned HTTP 404: Model '{self._model}' not found")
+            raise LLMRequestError(f"LLM endpoint returned HTTP 404: Model '{requested}' not found")
 
     # ==================== ASYNC STREAMING METHODS ====================
 

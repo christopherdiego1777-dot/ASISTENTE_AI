@@ -20,6 +20,7 @@ from .schema import (
     WorkflowTrigger,
     WorkflowVariable,
 )
+from .service import WorkflowService
 from .state_store import WorkflowStateStore
 from .variables import SecretValue, VariableContext
 
@@ -42,6 +43,7 @@ __all__ = [
     "ValidationResult",
     "VariableContext",
     "SecretValue",
+    "WorkflowService",
     "WorkflowStateStore",
     "WorkflowExecutor",
     "ExecutionContext",

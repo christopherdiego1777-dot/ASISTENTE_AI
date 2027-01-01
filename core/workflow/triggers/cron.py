@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import croniter
 
@@ -24,6 +25,7 @@ class CronTrigger:
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
     _cron: Any = field(default=None, repr=False)
+    tzinfo: ZoneInfo = field(init=False, repr=False)
     
     def __post_init__(self):
         # Validate cron expression
@@ -31,6 +33,11 @@ class CronTrigger:
             self._cron = croniter.croniter(self.expression, datetime.now())
         except (ValueError, KeyError) as e:
             raise ValueError(f"Invalid cron expression: {self.expression}") from e
+        
+        try:
+            self.tzinfo = ZoneInfo(self.timezone)
+        except (ValueError, OSError, KeyError) as e:
+            raise ValueError(f"Unknown timezone: {self.timezone}") from e
         
         if not self.name:
             self.name = f"cron_{self.expression.replace(' ', '_').replace('*', 'star')}"

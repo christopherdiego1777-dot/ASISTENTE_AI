@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
-import json
-from dataclasses import dataclass
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import uuid4
+
+from core.llm_client import ChatMessage
 
 from .schema import (
     StepResult,
     StepType,
     WorkflowDefinition,
     WorkflowStep,
+    parse_branches,
+    parse_nested_steps,
 )
 from .state_store import WorkflowStateStore
 from .variables import VariableContext
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -26,9 +32,22 @@ class ExecutionContext:
     workflow: WorkflowDefinition
     variables: VariableContext
     state_store: WorkflowStateStore
-    step_outputs: dict[str, Any]
-    completed_steps: list[str]
-    failed_steps: list[str]
+    step_outputs: dict[str, Any] = field(default_factory=dict)
+    completed_steps: list[str] = field(default_factory=list)
+    failed_steps: list[str] = field(default_factory=list)
+    # Nested steps keep their results in the scope of their loop or branch.
+    nested: bool = False
+
+    def nest(self, variables: VariableContext | None = None) -> ExecutionContext:
+        """Return a context for the inner steps of a loop, condition or branch."""
+        return replace(
+            self,
+            variables=variables or self.variables,
+            step_outputs={},
+            completed_steps=[],
+            failed_steps=[],
+            nested=True,
+        )
 
 
 class WorkflowExecutor:
@@ -86,142 +105,25 @@ class WorkflowExecutor:
             self.state_store.update_run_status(run_id, "running")
             self.state_store.update_variables(run_id, variables.get_all())
         
-        step_outputs = {}
-        completed_steps = []
-        failed_steps = []
-        success = True
-        error = None
+        context = ExecutionContext(
+            run_id=run_id,
+            workflow=workflow,
+            variables=variables,
+            state_store=self.state_store,
+        )
         
         try:
-            # Build dependency graph and execution stages
-            stages = self._build_execution_stages(workflow)
-            
-            # Execute stages
-            for stage in stages:
-                if len(stage) == 1:
-                    # Sequential execution
-                    step_id = stage[0]
-                    step = self._get_step(workflow, step_id)
-                    result = await self._execute_step(
-                        step,
-                        ExecutionContext(
-                            run_id=run_id,
-                            workflow=workflow,
-                            variables=variables,
-                            state_store=self.state_store,
-                            step_outputs=step_outputs,
-                            completed_steps=completed_steps,
-                            failed_steps=failed_steps,
-                        )
-                    )
-                    
-                    if result.success:
-                        step_outputs[step_id] = result.output
-                        # Also store in variables for template access
-                        variables.set(step_id, result.output, scope="workflow")
-                        completed_steps.append(step_id)
-                    else:
-                        failed_steps.append(step_id)
-                        success = False
-                        error = result.error or f"Step {step_id} failed"
-                        
-                        # Check for fallback
-                        if step.fallback:
-                            fallback_result = await self._execute_fallback(
-                                step, error, variables, step_outputs
-                            )
-                            if fallback_result.success:
-                                step_outputs[step_id] = fallback_result.output
-                                failed_steps.remove(step_id)
-                                completed_steps.append(step_id)
-                                success = True
-                                error = None
-                                continue
-                        
-                        # Check for compensation on failure
-                        if step.compensation:
-                            await self._execute_compensation(
-                                step, error, variables, step_outputs
-                            )
-                        
-                        break
-                else:
-                    # Parallel execution
-                    with concurrent.futures.ThreadPoolExecutor(
-                        max_workers=min(len(stage), self.max_parallel_steps)
-                    ) as pool:
-                        futures = {}
-                        for step_id in stage:
-                            step = self._get_step(workflow, step_id)
-                            future = pool.submit(
-                                asyncio.run,
-                                self._execute_step(
-                                    step,
-                                    ExecutionContext(
-                                        run_id=run_id,
-                                        workflow=workflow,
-                                        variables=variables,
-                                        state_store=self.state_store,
-                                        step_outputs=step_outputs,
-                                        completed_steps=completed_steps,
-                                        failed_steps=failed_steps,
-                                    )
-                                )
-                            )
-                            futures[future] = step_id
-                        
-                        for future in concurrent.futures.as_completed(futures):
-                            step_id = futures[future]
-                            try:
-                                result = future.result(timeout=self.default_timeout_seconds)
-                            except Exception as exc:
-                                result = StepResult(
-                                    success=False,
-                                    output=None,
-                                    error=f"Step execution error: {exc}",
-                                )
-                            
-                            if result.success:
-                                step_outputs[step_id] = result.output
-                                # Also store in variables for template access
-                                variables.set(step_id, result.output, scope="workflow")
-                                completed_steps.append(step_id)
-                            else:
-                                failed_steps.append(step_id)
-                                success = False
-                                error = result.error or f"Step {step_id} failed"
-                                
-                                # Check for fallback
-                                step = self._get_step(workflow, step_id)
-                                if step.fallback:
-                                    fallback_result = await self._execute_fallback(
-                                        step, error, variables, step_outputs
-                                    )
-                                    if fallback_result.success:
-                                        step_outputs[step_id] = fallback_result.output
-                                        if step_id in failed_steps:
-                                            failed_steps.remove(step_id)
-                                        completed_steps.append(step_id)
-                                        success = True
-                                        error = None
-                
-                # Update state store periodically
-                if self.state_store:
-                    self.state_store.update_variables(run_id, variables.get_all())
-                    self.state_store.update_run_status(run_id, "running" if success else "failed")
-                    self.state_store.update_run_steps(
-                        run_id,
-                        completed_steps=completed_steps,
-                        failed_steps=failed_steps,
-                        current_step=stage[0] if stage else None,
-                    )
-                
-                if not success:
-                    break
-        
+            error = await self._run_steps(workflow.steps, context)
+        except asyncio.CancelledError:
+            if self.state_store:
+                self.state_store.update_run_status(run_id, "cancelled")
+            raise
         except Exception as exc:
-            success = False
-            error = str(exc)
+            error = str(exc) or type(exc).__name__
+        
+        success = error is None
+        completed_steps = context.completed_steps
+        failed_steps = context.failed_steps
         
         # Finalize run
         final_variables = variables.get_all()
@@ -248,7 +150,65 @@ class WorkflowExecutor:
             "execution_time_seconds": execution_time,
         }
     
-    def _build_execution_stages(self, workflow: WorkflowDefinition) -> list[list[str]]:
+    async def _run_steps(self, steps: Sequence[WorkflowStep], context: ExecutionContext) -> str | None:
+        """Run steps in dependency order and return the error that stopped them, if any.
+
+        Steps of one stage run concurrently on the current event loop, so they can
+        share clients bound to that loop.
+        """
+        step_map = {step.id: step for step in steps}
+        limit = asyncio.Semaphore(self.max_parallel_steps)
+
+        async def run(step_id: str) -> StepResult:
+            async with limit:
+                return await self._execute_step(step_map[step_id], context)
+
+        for stage in self._build_execution_stages(steps):
+            results = await asyncio.gather(*(run(step_id) for step_id in stage))
+            error = None
+            for step_id, result in zip(stage, results, strict=True):
+                step = step_map[step_id]
+                step_error = None
+                if not result.success:
+                    step_error = result.error or f"Step {step_id} failed"
+                    if step.fallback:
+                        result = await self._execute_fallback(
+                            step, step_error, context.variables, context.step_outputs
+                        )
+                if result.success:
+                    self._record_output(step, result.output, context)
+                    continue
+                context.failed_steps.append(step_id)
+                error = error or step_error
+                if step.compensation:
+                    await self._execute_compensation(
+                        step, step_error, context.variables, context.step_outputs
+                    )
+
+            # Nested steps are reported in the output of the step that contains them.
+            if context.state_store and not context.nested:
+                context.state_store.update_variables(context.run_id, context.variables.get_all())
+                context.state_store.update_run_steps(
+                    context.run_id,
+                    completed_steps=context.completed_steps,
+                    failed_steps=context.failed_steps,
+                    current_step=stage[0],
+                )
+            if error is not None:
+                return error
+        return None
+
+    @staticmethod
+    def _record_output(step: WorkflowStep, output: Any, context: ExecutionContext) -> None:
+        """Publish a step output to later steps as ``step_id`` and ``steps.step_id.output``."""
+        context.step_outputs[step.id] = output
+        # A step named like the variable it sets must not replace the value with its own output.
+        if step.type != StepType.SET_VARIABLE or step.config.get("name") != step.id:
+            context.variables.set(step.id, output, scope="step" if context.nested else "workflow")
+        context.variables.set_step_output(step.id, output)
+        context.completed_steps.append(step.id)
+
+    def _build_execution_stages(self, steps: Sequence[WorkflowStep]) -> list[list[str]]:
         """Build execution stages based on dependencies (topological sort with parallel groups).
 
         Steps without uncompleted dependencies are grouped into the same stage and
@@ -256,19 +216,19 @@ class WorkflowExecutor:
         preserved, so execution (and the resulting ``completed_steps`` list) is
         deterministic across processes, independent of Python's hash seed.
         """
-        step_map = {step.id: step for step in workflow.steps}
-        order = {step.id: index for index, step in enumerate(workflow.steps)}
-        in_degree = {step.id: 0 for step in workflow.steps}
+        step_map = {step.id: step for step in steps}
+        order = {step.id: index for index, step in enumerate(steps)}
+        in_degree = {step.id: 0 for step in steps}
 
         # Calculate in-degrees
-        for step in workflow.steps:
+        for step in steps:
             for dep in step.depends_on:
                 if dep in in_degree:
                     in_degree[step.id] += 1
 
         stages: list[list[str]] = []
         # Use an ordered list (not a set) to keep the result deterministic.
-        remaining = [step.id for step in workflow.steps]
+        remaining = [step.id for step in steps]
 
         while remaining:
             # Find all steps with in-degree 0 (no uncompleted dependencies)
@@ -290,18 +250,11 @@ class WorkflowExecutor:
                 remaining.remove(step_id)
                 step = step_map[step_id]
                 # Find steps that depend on this one
-                for other_step in workflow.steps:
+                for other_step in steps:
                     if step_id in other_step.depends_on:
                         in_degree[other_step.id] -= 1
 
         return stages
-    
-    def _get_step(self, workflow: WorkflowDefinition, step_id: str) -> WorkflowStep:
-        """Get step by ID."""
-        for step in workflow.steps:
-            if step.id == step_id:
-                return step
-        raise ValueError(f"Step not found: {step_id}")
     
     async def _execute_step(
         self,
@@ -366,6 +319,7 @@ class WorkflowExecutor:
             # Simple truthy check
             return rendered.strip().lower() in ("true", "1", "yes", "on")
         except Exception:
+            logger.warning("Could not evaluate the condition %r, treating it as false", condition, exc_info=True)
             return False
     
     async def _execute_set_variable(
@@ -453,8 +407,8 @@ class WorkflowExecutor:
         config = step.config
         prompt = config.get("prompt", "")
         model = config.get("model")
-        temperature = config.get("temperature", 0.7)
-        max_tokens = config.get("max_tokens", 1000)
+        temperature = config.get("temperature")
+        max_tokens = config.get("max_tokens")
         output_variable = config.get("output_variable")
         
         if not prompt:
@@ -464,15 +418,19 @@ class WorkflowExecutor:
         rendered_prompt = context.variables.render(prompt)
         
         try:
-            # Execute LLM call
-            response = await self._llm_client.chat(
-                messages=[{"role": "user", "content": rendered_prompt}],
-                model=model,
+            # Omitted options keep the values configured for the assistant.
+            options = {
+                name: value
+                for name, value in (("model", model), ("max_tokens", max_tokens))
+                if value is not None
+            }
+            # The client blocks on the network, so it must stay off the event loop.
+            output = await asyncio.to_thread(
+                self._llm_client.chat,
+                [ChatMessage("user", rendered_prompt)],
                 temperature=temperature,
-                max_tokens=max_tokens,
+                **options,
             )
-            
-            output = response.get("content", "")
             
             # Store in output variable if specified
             if output_variable:
@@ -501,27 +459,26 @@ class WorkflowExecutor:
         context: ExecutionContext,
     ) -> StepResult:
         """Execute conditional step - evaluates condition and routes to branches."""
-        config = step.config
-        condition = config.get("condition", "")
-        then_steps = config.get("then", [])
-        else_steps = config.get("else", [])
-        
+        condition = step.config.get("condition", "")
         if not condition:
             return StepResult(success=False, output=None, error="Missing condition")
         
-        # Evaluate condition
         condition_result = self._evaluate_condition(condition, context.variables)
+        branch = "then" if condition_result else "else"
         
-        # Note: In a full implementation, this would execute sub-steps
-        # For now, return the condition result
+        # Shares the variables of the workflow, so later steps can read the branch results.
+        nested = context.nest()
+        error = await self._run_steps(parse_nested_steps(step.config.get(branch)), nested)
+        
         return StepResult(
-            success=True,
-            output={"condition_result": condition_result, "branch": "then" if condition_result else "else"},
-            metadata={
-                "condition": condition,
-                "then_steps": then_steps,
-                "else_steps": else_steps,
+            success=error is None,
+            output={
+                "condition_result": condition_result,
+                "branch": branch,
+                "steps": nested.step_outputs,
             },
+            error=f"Branch '{branch}' failed: {error}" if error else None,
+            metadata={"condition": condition},
         )
     
     async def _execute_loop(
@@ -529,38 +486,49 @@ class WorkflowExecutor:
         step: WorkflowStep,
         context: ExecutionContext,
     ) -> StepResult:
-        """Execute loop step - iterates over items or until condition."""
+        """Execute loop step - runs the inner steps once per item, in order."""
         config = step.config
-        items_expr = config.get("items", [])
-        iterator_var = config.get("iterator_variable", "item")
+        items = config.get("items", config.get("over", []))
+        iterator_var = config.get("iterator_variable", config.get("as", "item"))
         max_iterations = config.get("max_iterations", 100)
         
-        # Render items
-        if isinstance(items_expr, str):
-            items = context.variables.render(items_expr)
-            try:
-                items = json.loads(items)
-            except json.JSONDecodeError:
-                items = [items]
-        else:
-            items = items_expr
-        
-        if not isinstance(items, list):
+        if isinstance(items, str):
+            items = context.variables.evaluate(items)
+        if items is None:
+            return StepResult(success=False, output=None, error="Loop items are not defined")
+        if isinstance(items, tuple | set | range):
+            items = list(items)
+        elif not isinstance(items, list):
             items = [items]
+        if isinstance(max_iterations, str):
+            max_iterations = context.variables.evaluate(max_iterations)
+        max_iterations = int(max_iterations)
         
+        if len(items) > max_iterations:
+            logger.warning(
+                "Loop '%s' has %d items and only the first %d will run (max_iterations)",
+                step.id, len(items), max_iterations,
+            )
+        
+        body = parse_nested_steps(config.get("steps"))
         results = []
+        error = None
         for i, item in enumerate(items[:max_iterations]):
-            # Set iterator variable
-            context.variables.set(iterator_var, item, scope="step")
-            context.variables.set(f"{iterator_var}_index", i, scope="step")
+            variables = context.variables.child()
+            variables.set(iterator_var, item, scope="loop")
+            variables.set(f"{iterator_var}_index", i, scope="loop")
             
-            # Execute body steps (simplified - would need proper sub-execution)
-            iteration_result = {"item": item, "index": i}
-            results.append(iteration_result)
+            nested = context.nest(variables)
+            error = await self._run_steps(body, nested)
+            results.append({"item": item, "index": i, "steps": nested.step_outputs})
+            if error:
+                error = f"Iteration {i} failed: {error}"
+                break
         
         return StepResult(
-            success=True,
+            success=error is None,
             output={"iterations": results, "count": len(results)},
+            error=error,
             metadata={
                 "iterator_variable": iterator_var,
                 "max_iterations": max_iterations,
@@ -573,14 +541,30 @@ class WorkflowExecutor:
         context: ExecutionContext,
     ) -> StepResult:
         """Execute parallel step - runs multiple branches concurrently."""
-        config = step.config
-        branches = config.get("branches", [])
+        branches = parse_branches(step.config.get("branches"))
+        limit = asyncio.Semaphore(self.max_parallel_steps)
         
-        # Note: In a full implementation, this would execute sub-workflows
-        # For now, return branch definitions
+        async def run(steps: list[WorkflowStep]) -> tuple[dict[str, Any], str | None]:
+            nested = context.nest(context.variables.child())
+            async with limit:
+                error = await self._run_steps(steps, nested)
+            return nested.step_outputs, error
+        
+        results = await asyncio.gather(*(run(steps) for _, steps in branches))
+        errors = [
+            f"Branch '{name}' failed: {error}"
+            for (name, _), (_, error) in zip(branches, results, strict=True)
+            if error
+        ]
         return StepResult(
-            success=True,
-            output={"branches": branches, "count": len(branches)},
+            success=not errors,
+            output={
+                "branches": {
+                    name: outputs for (name, _), (outputs, _) in zip(branches, results, strict=True)
+                },
+                "count": len(branches),
+            },
+            error="; ".join(errors) or None,
             metadata={"branch_count": len(branches)},
         )
     
@@ -701,8 +685,9 @@ class WorkflowExecutor:
         if not step.fallback:
             return StepResult(success=False, output=None, error="No fallback configured")
         
-        fallback_type = step.fallback.type
-        fallback_config = step.fallback.config
+        # The schema only defines ``step_id``, which is not supported here yet.
+        fallback_type = getattr(step.fallback, "type", None)
+        fallback_config = getattr(step.fallback, "config", {})
         
         if fallback_type == "static":
             # Return static value

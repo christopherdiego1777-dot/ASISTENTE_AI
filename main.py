@@ -28,6 +28,7 @@ from core.replies import describe_action, describe_action_failure, finalize_repl
 from core.tools import ComputerController
 from core.tools.defaults import build_default_registry
 from core.voice_engine import VoiceEngine
+from core.workflow import WorkflowService
 from plugins.base_plugin import normalize_text
 from ui.desktop.window import AssistantWindow
 
@@ -70,6 +71,13 @@ class Assistant:
         re.IGNORECASE,
     )
 
+    _RUN_WORKFLOW = re.compile(
+        r"^(?:ejecuta|corre|lanza|inicia|run|start)\s+(?:(?:el|the)\s+)?(?:flujo|workflow)\s+(?P<name>.+)$"
+    )
+    _LIST_WORKFLOWS = re.compile(
+        r"^(?:lista|listar|muestra|muestrame|list|show)\s+(?:(?:los|mis|the|my)\s+)?(?:flujos|workflows)$"
+    )
+
     def __init__(
         self,
         settings: Settings,
@@ -81,6 +89,8 @@ class Assistant:
         agent: ToolAgent | None = None,
         awareness: AwarenessStore | None = None,
         tracker: ActivityTracker | None = None,
+        workflows: WorkflowService | None = None,
+        workflow_wait_seconds: float | None = 30.0,
     ) -> None:
         self._settings = settings
         self._plugins = plugins
@@ -90,6 +100,8 @@ class Assistant:
         self._agent = agent
         self._awareness = awareness
         self._tracker = tracker
+        self._workflows = workflows
+        self._workflow_wait_seconds = workflow_wait_seconds
         self._warmed_up = False
         self._briefing = ""
         self._session_started = False
@@ -117,6 +129,12 @@ class Assistant:
         cleaned = query.strip()
         if not cleaned:
             return "Dime qué necesitas."
+
+        # Checked first because the launcher plugin also claims "ejecuta ...".
+        workflow_answer = self._respond_with_workflow(cleaned)
+        if workflow_answer is not None:
+            self._remember_turn(cleaned, workflow_answer)
+            return workflow_answer
 
         plugin_result = self._plugins.execute(cleaned)
         if plugin_result is not None:
@@ -149,6 +167,31 @@ class Assistant:
         except LLMError as exc:
             logger.error("LLM completion failed: %s", exc)
             return "El modelo no está disponible ahora mismo."
+
+    # --------------------------------------------------------------- workflows
+    def _respond_with_workflow(self, query: str) -> str | None:
+        """Handle requests to list or run workflows, or return None."""
+        if self._workflows is None:
+            return None
+        normalized = normalize_text(query).rstrip(" .!?")
+        names = self._workflows.names
+        if self._LIST_WORKFLOWS.match(normalized):
+            return "Flujos disponibles: " + ", ".join(names) + "." if names else "No hay flujos cargados."
+        request = self._RUN_WORKFLOW.match(normalized)
+        if request is None:
+            return None
+
+        wanted = request["name"].strip("\"'").replace("_", " ")
+        name = next((item for item in names if normalize_text(item).replace("_", " ") == wanted), None)
+        if name is None:
+            return f"No encontré el flujo '{request['name']}'."
+        result = self._workflows.run(name, timeout=self._workflow_wait_seconds)
+        if result is None:
+            return f"El flujo '{name}' sigue en marcha."
+        if result["success"]:
+            return f"El flujo '{name}' terminó bien."
+        logger.error("Workflow '%s' failed: %s", name, result.get("error"))
+        return f"El flujo '{name}' falló: {result.get('error')}"
 
     # --------------------------------------------------------------- awareness
     def warm_up(self) -> str:
@@ -529,6 +572,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             assistant_name=settings.assistant_name,
         )
 
+    # Workflows: schedules and file changes only matter while a session stays open.
+    workflows = None
+    if settings.workflows_enabled:
+        try:
+            workflows = WorkflowService(
+                settings.workflows_path, settings.data_path / "workflows.db", llm_client
+            )
+            workflows.load()
+            if not args.once:
+                workflows.start()
+        except Exception:
+            logger.exception("Workflows could not start; continuing without them")
+
     assistant = Assistant(
         settings,
         plugins,
@@ -537,6 +593,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         agent=agent,
         awareness=awareness,
         tracker=tracker,
+        workflows=workflows,
+        workflow_wait_seconds=None if args.once else 30.0,
     )
     if tracker is not None:
         tracker.start()
@@ -586,6 +644,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         assistant.shutdown()
         if tracker is not None:
             tracker.stop()
+        if workflows is not None:
+            workflows.stop()
         llm_client.close()
         conversation_store.close()
         logger.info("Shutdown complete")
