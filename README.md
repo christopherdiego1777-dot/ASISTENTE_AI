@@ -199,6 +199,8 @@ The batch file never closes silently; it pauses on error so you can read the mes
 | `AGENT_MAX_STEPS` | `6` | Max tool calls per request. |
 | `COMPUTER_CONTROL_ENABLED` | `true` | Enable dangerous tools (mouse, keyboard, type). |
 | `ASSISTANT_NAME` | `Jarvis` | Name displayed in the CLI, GUI and prompts. |
+| `WORKFLOWS_ENABLED` | `true` | Load workflows and listen to their triggers. |
+| `WORKFLOWS_DIR` | `workflows` | Directory scanned for `.yaml` and `.yml` workflows. |
 | `PLUGINS_DIR` | `plugins` | Directory scanned for plugin modules. |
 | `DATA_DIR` | `data` | Directory for awareness store, screenshots, generated plugins. |
 
@@ -283,6 +285,58 @@ The agent:
 - Returns a natural-language answer summarizing what was done.
 
 **Safety**: Dangerous tools (`move_mouse`, `click`, `type_text`, `generate_plugin`) require `COMPUTER_CONTROL_ENABLED=true`. The agent never auto-executes generated plugins — they are written to `data/generated_plugins/` for your review.
+
+## Workflows
+
+Place `.yaml` files in `workflows/` and restart the assistant. Schedules and file changes are active while a CLI, voice or GUI session is open. Workflows with a `manual` trigger also run on request: `ejecuta el flujo resumen de notas`. `lista los flujos` shows the loaded ones.
+
+```yaml
+version: "1.0"
+name: "resumen de notas"
+variables:
+  - name: "topics"
+    type: "array"
+    default: ["ventas", "soporte"]
+triggers:
+  - type: "manual"
+  - type: "cron"
+    config: {expression: "0 9 * * 1", timezone: "America/Mexico_City"}   # Mondays at 9:00
+  - type: "file_watch"
+    config: {paths: ["~/Documents/notas"], events: ["created", "modified"]}
+steps:
+  - id: each_topic
+    type: "loop"
+    config:
+      items: "{{ variables.topics }}"
+      iterator_variable: "topic"
+      steps:
+        - id: ask
+          type: "llm_call"
+          config: {prompt: "Dame una idea sobre {{ topic }}"}
+  - id: check
+    type: "conditional"
+    depends_on: ["each_topic"]
+    config:
+      condition: "{{ steps.each_topic.output.count > 1 }}"
+      then:
+        - {id: many, type: "set_variable", config: {name: "size", value: "varios"}}
+      else:
+        - {id: few, type: "set_variable", config: {name: "size", value: "uno"}}
+  - id: both
+    type: "parallel"
+    depends_on: ["check"]
+    config:
+      branches:
+        - name: "left"
+          steps: [{id: a, type: "wait", config: {duration: 1}}]
+        - name: "right"
+          steps: [{id: b, type: "wait", config: {duration: 1}}]
+```
+
+- Steps without `depends_on` start together, also inside loops and branches. Declare the dependency when order matters.
+- Cron triggers use UTC unless `timezone` is set. A file trigger provides `path`, `event_type` and `is_directory` as variables. Avoid writing to the folder a workflow watches, because that starts it again.
+- Runs are stored in `data/workflows.db` and failures are written to the log.
+- Not available yet: `mcp_tool` steps (the assistant has no MCP connection), webhooks, and the `retry`, `timeout_seconds`, `fallback` and `compensation` options.
 
 ## Writing a Plugin
 

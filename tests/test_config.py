@@ -37,6 +37,7 @@ def test_defaults_without_env_file() -> None:
     assert settings.voice_rate == 175
     assert settings.assistant_name == "Asistente"
     assert settings.plugins_dir == Path("plugins")
+    assert settings.workflows_path == PROJECT_ROOT / "workflows"
     assert settings.llm_configured is False
 
 

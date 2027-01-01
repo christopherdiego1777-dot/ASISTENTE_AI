@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import ChainMap
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,6 +11,8 @@ from typing import Any, ClassVar
 
 from jinja2 import BaseLoader, StrictUndefined, Undefined, exceptions
 from jinja2.sandbox import SandboxedEnvironment
+
+_STEP_OUTPUT_PREFIX = "step_output_"
 
 
 class _GlobalScope:
@@ -51,6 +55,19 @@ class SecretValue:
     
     def __str__(self) -> str:
         return "***"
+
+
+class _VariableNamespace(ChainMap):
+    """Variables as seen by templates, where names win over mapping methods.
+
+    Without this, ``variables.items`` would return the method instead of a
+    variable called ``items``.
+    """
+
+    def __getattribute__(self, name: str) -> Any:
+        if not name.startswith("_") and name != "maps" and name in self:
+            return self[name]
+        return super().__getattribute__(name)
 
 
 class VariableContext:
@@ -154,6 +171,20 @@ class VariableContext:
         self._scope_names.pop()
         return self._scopes.pop()
 
+    def child(self) -> VariableContext:
+        """Return a context with its own step and loop scopes.
+
+        Global and workflow variables stay shared, so concurrent branches and loop
+        iterations can publish results without seeing each other's temporaries.
+        """
+        self._get_scope_index("loop")
+        child = VariableContext(self._strict_mode, global_scope=self._scopes[0])
+        child._scopes = [self._scopes[0], self._scopes[1], *(dict(scope) for scope in self._scopes[2:])]
+        child._scope_names = list(self._scope_names)
+        child._secret_keys = self._secret_keys
+        child._env = self._env
+        return child
+
     def get_scope(self, scope_name: str) -> dict[str, Any]:
         """Get all variables in a specific scope."""
         if scope_name in self._scope_names:
@@ -165,7 +196,9 @@ class VariableContext:
         """Get all variables from all scopes, merged (innermost scope wins)."""
         result = {}
         for scope_dict in self._scopes:
-            result.update(scope_dict)
+            result.update(
+                (key, value) for key, value in scope_dict.items() if not key.startswith(_STEP_OUTPUT_PREFIX)
+            )
         return result
 
     def _get_scope_index(self, scope: str) -> int:
@@ -204,6 +237,32 @@ class VariableContext:
         finally:
             self._circular_detection.discard(template)
     
+    def evaluate(self, template: str) -> Any:
+        """Return the native value of a single ``{{ expression }}``, or None if undefined.
+
+        Any other template is rendered and decoded as JSON when possible.
+        """
+        match = re.fullmatch(r"\s*\{\{((?:(?!\{\{|\}\}).)*)\}\}\s*", template, re.DOTALL)
+        value: Any
+        if match:
+            self._check_circular_variables()
+            try:
+                value = self._env.compile_expression(match.group(1).strip())(**self._build_context())
+            except exceptions.TemplateError as e:
+                raise ValueError(f"Template error: {e}") from e
+            if isinstance(value, MissingStepOutput):
+                return None
+            if isinstance(value, StepOutputWrapper):
+                value = value.output
+        else:
+            value = self.render(template)
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return value
+        return value
+
     def _check_circular_variables(self) -> None:
         """Check for circular references in variable dependency graph."""
         # Build variable dependency graph from all scopes
@@ -326,7 +385,7 @@ class VariableContext:
         # Add special namespaces - workflow scope should be searched FIRST
         # self._scopes[1:] = [workflow, step, loop] - search workflow first
         context = {
-            "variables": ChainMap(*self._scopes[1:]),  # workflow > step > loop
+            "variables": _VariableNamespace(*self._scopes[1:]),  # workflow > step > loop
             "steps": StepOutputProxy(self),
             "env": EnvProxy(),
         }
@@ -341,13 +400,13 @@ class VariableContext:
         """Store step output for template access."""
         # Store in step scope
         step_scope_idx = self._get_scope_index("step")
-        step_key = f"step_output_{step_id}"
+        step_key = f"{_STEP_OUTPUT_PREFIX}{step_id}"
         self._scopes[step_scope_idx][step_key] = output
 
     def get_step_output(self, step_id: str) -> Any:
         """Get step output."""
         step_scope_idx = self._get_scope_index("step")
-        step_key = f"step_output_{step_id}"
+        step_key = f"{_STEP_OUTPUT_PREFIX}{step_id}"
         return self._scopes[step_scope_idx].get(step_key)
 
     def add_filter(self, name: str, func: Callable) -> None:

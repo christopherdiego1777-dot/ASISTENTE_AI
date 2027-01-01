@@ -269,11 +269,10 @@ class TestTriggerManager:
     def test_trigger_manager_cron_scheduling(self, trigger_manager):
         """Trigger manager should schedule cron triggers."""
         trigger_manager.start()
-        # Verify scheduler was started (if APScheduler is available)
-        if trigger_manager._scheduler:
+        try:
             assert trigger_manager._scheduler.running
-        else:
-            pytest.skip("APScheduler not available")
+        finally:
+            trigger_manager.stop()
 
     def test_trigger_manager_webhook_registration(self, trigger_manager):
         """Trigger manager should register webhook endpoints."""
@@ -311,15 +310,6 @@ class TestTriggerIntegration:
         yield db_path
         import os
         os.unlink(db_path)
-
-    def test_cron_trigger_fires_workflow(self, temp_db):
-        """Cron trigger should fire workflow at scheduled time."""
-        # This would require time manipulation or scheduler mocking
-        pass  # Implementation detail
-
-    def test_file_watch_trigger_fires_on_change(self, temp_db):
-        """File watch trigger should fire on file changes."""
-        pass  # Implementation detail
 
     def test_webhook_trigger_receives_request(self, temp_db):
         """Webhook trigger should process incoming requests."""

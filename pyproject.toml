@@ -37,7 +37,7 @@ dependencies = [
     "PyAutoGUI>=0.9.54,<1.0",
     "chromadb>=0.5,<1.0",
     "sentence-transformers>=3.0,<4.0",
-    "pvporcupine>=3.0,<4.0",
+    "pvporcupine>=3.0,<6.0",
     "fastapi>=0.109,<1.0",
     "uvicorn>=0.27,<1.0",
     "python-multipart>=0.0.6,<1.0",
@@ -51,6 +51,8 @@ dependencies = [
     # when another package happens to pull them in transitively.
     "aiohttp>=3.9,<4.0",
     "croniter>=2.0,<7.0",
+    "APScheduler>=3.10,<4.0",
+    "watchdog>=4.0,<8.0",
     "jinja2>=3.1,<4.0",
     "PyYAML>=6.0,<7.0",
     "urllib3>=2.0,<3.0",

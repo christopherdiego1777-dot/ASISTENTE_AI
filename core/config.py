@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     agent_max_steps: int = Field(default=6, ge=1, le=20)
     computer_control_enabled: bool = True
 
+    # Workflows started by a schedule, a file change or a request.
+    workflows_enabled: bool = True
+    workflows_dir: Path = Path("workflows")
+
     assistant_name: str = "Asistente"
     plugins_dir: Path = Path("plugins")
     data_dir: Path = Path("data")
@@ -110,6 +114,11 @@ class Settings(BaseSettings):
     def plugins_path(self) -> Path:
         """Absolute path to the directory that contains discoverable plugins."""
         return self.plugins_dir if self.plugins_dir.is_absolute() else PROJECT_ROOT / self.plugins_dir
+
+    @property
+    def workflows_path(self) -> Path:
+        """Absolute path to the directory that contains workflow files."""
+        return self.workflows_dir if self.workflows_dir.is_absolute() else PROJECT_ROOT / self.workflows_dir
 
     @property
     def log_path(self) -> Path:

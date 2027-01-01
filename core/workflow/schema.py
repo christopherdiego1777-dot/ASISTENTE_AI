@@ -88,6 +88,7 @@ class FileWatchTriggerConfig(BaseModel):
     """File watch trigger configuration."""
     paths: list[str] = Field(..., min_length=1)
     events: list[str] = Field(default_factory=lambda: ["modified", "created"])
+    recursive: bool = True
 
 
 class WebhookTriggerConfig(BaseModel):
@@ -161,6 +162,59 @@ class WorkflowStep(BaseModel):
         if not v or not v.isidentifier():
             raise ValueError("Step ID must be a valid Python identifier")
         return v
+
+
+    @model_validator(mode="after")
+    def validate_nested_steps(self) -> WorkflowStep:
+        """Reject malformed inner steps when the workflow loads, not when it runs."""
+        if self.type == StepType.CONDITIONAL:
+            parse_nested_steps(self.config.get("then"))
+            parse_nested_steps(self.config.get("else"))
+        elif self.type == StepType.LOOP:
+            parse_nested_steps(self.config.get("steps"))
+        elif self.type == StepType.PARALLEL:
+            parse_branches(self.config.get("branches"))
+        return self
+
+
+def parse_nested_steps(raw: Any) -> list[WorkflowStep]:
+    """Validate the inner steps of a loop, condition or branch.
+
+    Inner steps follow the rules of a workflow: unique ids and dependencies
+    that refer to steps of the same group.
+    """
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Nested steps must be a list")
+    return WorkflowDefinition(name="nested", steps=raw).steps
+
+
+def parse_branches(raw: Any) -> list[tuple[str, list[WorkflowStep]]]:
+    """Validate parallel branches and return them as ``(name, steps)`` pairs.
+
+    A branch is a list of steps, a mapping with ``steps`` and an optional
+    ``name``, or a single step.
+    """
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Parallel branches must be a list")
+    branches: list[tuple[str, list[WorkflowStep]]] = []
+    for index, branch in enumerate(raw):
+        name = f"branch_{index}"
+        if isinstance(branch, dict) and "steps" in branch:
+            name = str(branch.get("name") or name)
+            steps = branch["steps"]
+        elif isinstance(branch, dict):
+            steps = [branch]
+        else:
+            steps = branch
+        branches.append((name, parse_nested_steps(steps)))
+    names = [name for name, _ in branches]
+    if len(names) != len(set(names)):
+        raise ValueError("Parallel branch names must be unique")
+    return branches
 
 
 class WorkflowDefinition(BaseModel):
